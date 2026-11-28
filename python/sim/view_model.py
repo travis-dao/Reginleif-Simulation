@@ -27,7 +27,7 @@ mujoco.mj_resetData(model, data)
 
 init_joint(model, data)
 
-# model.opt.gravity[:] = [0.0, 0.0, 0.0]
+model.opt.gravity[:] = [0.0, 0.0, 0.0]
 
 mujoco.mj_forward(model, data)
 

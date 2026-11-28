@@ -6,7 +6,7 @@ import numpy as np
 with open('models/body/json/joint_ref_angles.json', 'r') as file:
     REF_ANGLES_DEG = json.load(file)
 
-def build_sim_xml(src: str, dst: str, start_height: float, kp: float, force: float):
+def build_sim_xml(src: str, dst: str, start_height: float, kp: float = 50, force: float = 2.9):
     tree = ET.parse(src)
     root = tree.getroot()
 

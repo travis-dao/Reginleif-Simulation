@@ -1,129 +1,102 @@
 import sys
 from pathlib import Path
 
-# Add the python/ directory to the module search path.
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
-
 
 from typing import List, Optional
 import math
 
-from .leg import Leg
-from .leg_config import Movement, Offset, Theta3, Vec3, Gait, GAIT_WALK_F, GAIT_WALK_B
+from .leg import Leg, LegContext
+from .leg_config import Offset, Theta3, Vec3
+from .gait import Gait, GaitScheduler, STAND, WALK
 from .movement import LegDriver
-from enum import Enum, auto
 from motion.mpc import State
 
 NUM_SERVOS = 12
 
 
-class MoveState(Enum):
-    IDLE = auto()       # all feet planted, stance sweep frozen, no swings scheduled
-    WALKING = auto()    # swings are driven purely by the duty-based gait clock
-    STOPPING = auto()   # stop requested: clock frozen, finish any swing in flight, then IDLE
-
-
 def leg_to_body_frame(leg: int, foot_pos_lf: Vec3) -> Vec3: return Offset.leg_base_pos_bf[leg] + foot_pos_lf
 def body_to_leg_frame(leg: int, foot_pos_bf: Vec3) -> Vec3: return foot_pos_bf - Offset.leg_base_pos_bf[leg]
 
+def _toward(x: float, target: float, max_step: float) -> float:
+    return x + max(-max_step, min(max_step, target - x))
 
 class LegController:
-    def __init__(self, model, data):
-        self.legs: List[Optional[Leg]] = [None] * 4
+    V_FILT_TAU_S = 0.05
+    PLAN_ACCEL_MM_S2 = 1500.0 # how fast the stance-sweep speed follows the command
+    PLAN_ALPHA_RAD_S2 = 6.0
+
+    def __init__(self, model, data, walk_gait: Gait = WALK):
+        self.legs: List[Leg] = [Leg(i) for i in range(4)]
         self.driver: LegDriver = LegDriver(model, data, debug=False)
         self.target_angles: List[Theta3] = [Theta3() for _ in range(4)]
-        self.target_angles_buffer: List[float] = [0.0] * NUM_SERVOS
 
-        self._grounded = False
-        self.swing_leg = -1
-        self._last_swing_leg = -1
-
-        self.move_state = MoveState.IDLE
-
-        self._psi = [0.0] * 4          # per-leg clock; the leg swings when it wraps past 1
-        self.start_push_s = 0.2
-
-        self._cmd = 0.0                      # requested forward speed (mm/s)
-
-        self._gait: Gait = GAIT_WALK_F
+        self.scheduler = GaitScheduler(STAND)
+        self.walk_gait = walk_gait # gait used while moving (swap at runtime)
+        self.body_height_m = 0.25
 
         self._state = State()
-        self.body_roll = 0.0
-        self.body_pitch = 0.0
-
-        self.run_enabled = False
-
-        for i in range(4):
-            self.legs[i] = Leg(i)
+        self.ctx = LegContext()
+        self._vx_f = self._vy_f = 0.0
+        self._cmd = (0.0, 0.0) # (v mm/s along x, wz rad/s)
 
     # -------------------------- update --------------------------
     def update(self, dt_s: float, state: State | None):
         if state is not None:
             self._state = state
+            self._update_context(state, dt_s)
+        self._ramp_plan(dt_s)
+        self.scheduler.advance(dt_s)
 
-            grounded = all(leg.grounded() for leg in self.legs)
-
-            if grounded and not self._grounded: # a swing just finished
-                self.swing_leg = -1
-                self._set_gait(self._select_gait())
-            self._grounded = grounded
-
-            if self.move_state is MoveState.WALKING:
-                self._advance_clock(dt_s)
-            elif self.move_state is MoveState.STOPPING: # clock frozen: no new swings; idle as soon as the swing in flight lands
-                if self._grounded:
-                    self._set_state(MoveState.IDLE)
-
-        for i in range(4):
-            self.target_angles[i] = self.legs[i].update(dt_s, self._gait)
+        gait = self.scheduler.gait
+        for i, leg in enumerate(self.legs):
+            stance, prog = self.scheduler.leg_phase(i)
+            self.target_angles[i] = leg.update(dt_s, stance, prog, self.scheduler.swing_s_for(i), gait, self.ctx)
             self.driver.set_angles(i, self.target_angles[i])
 
-    # -------------------------- commands / setters --------------------------
-    def set_body_command(self, v_mm_s: float) -> None: self._cmd = v_mm_s
+    def _update_context(self, s: State, dt_s: float) -> None:
+        cos, sin = math.cos(s.yaw), math.sin(s.yaw)
+        vx = ( cos * s.linear_vel[0] + sin * s.linear_vel[1]) * 1e3     # world -> body-yaw frame, mm/s
+        vy = (-sin * s.linear_vel[0] + cos * s.linear_vel[1]) * 1e3
+        a = 1.0 - math.exp(-dt_s / self.V_FILT_TAU_S)
+        self._vx_f += (vx - self._vx_f) * a
+        self._vy_f += (vy - self._vy_f) * a
+        cx = self.ctx
+        cx.vx, cx.vy, cx.wz = self._vx_f, self._vy_f, float(s.angular_vel[2])
+        cx.height_m = self.body_height_m
 
-    def request_start(self) -> None:
-        if self.move_state in (MoveState.IDLE, MoveState.STOPPING):
-            self._set_state(MoveState.WALKING)
+    def _ramp_plan(self, dt_s: float) -> None:
+        cx = self.ctx
+        cx.cmd_vx, cx.cmd_wz = self._cmd
+        if self.scheduler.gait.is_stand:
+            cx.plan_vx = cx.plan_vy = cx.plan_wz = 0.0
+            return
+        cx.plan_vx = _toward(cx.plan_vx, cx.cmd_vx, self.PLAN_ACCEL_MM_S2 * dt_s)
+        cx.plan_wz = _toward(cx.plan_wz, cx.cmd_wz, self.PLAN_ALPHA_RAD_S2 * dt_s)
 
-    def request_stop(self) -> None:
-        if self.move_state is MoveState.WALKING:
-            self._set_state(MoveState.STOPPING)
+    # -------------------------- commands --------------------------
+    def set_body_command(self, v_mm_s: float, wz_rad_s: float = 0.0) -> None:
+        self._cmd = (v_mm_s, wz_rad_s)
 
-    def apply_mpc_corrections(self, offsets_lf: List[Vec3]) -> None:
-        for leg, off in zip(self.legs, offsets_lf): leg.set_mpc_offset(off)
+    def set_walk_gait(self, gait: Gait) -> None:
+        self.walk_gait = gait
+        if not self.scheduler.gait.is_stand:
+            self.scheduler.request(gait) # applied at the next cycle boundary
+
+    def request_start(self) -> None: self.scheduler.request(self.walk_gait)
+    def request_stop(self) -> None: self.scheduler.request(STAND)
+
+    def apply_mpc_corrections(self, offset_lf: List[Vec3]) -> None:
+        for leg, off in zip(self.legs, offset_lf): leg.set_mpc_offset(off)
 
     # -------------------------- queries --------------------------
-    def grounded(self) -> bool:
-        return self._grounded
-
-    def idle(self) -> bool:
-        return self.move_state is MoveState.IDLE
-
-    def swing_legs(self):
-        return [i for i, leg in enumerate(self.legs) if not leg.grounded()]
-
-    def swing_time_remaining_s(self) -> float:
-        if self.swing_leg < 0:
-            return 0.0
-        return self.legs[self.swing_leg].swing_time_remaining_s()
-
-    def swing_schedule(self, horizon_s: float):
-        if self.move_state is MoveState.IDLE:
-            return []
-        T, P = self.swing_s, self.period_s
-        out = []
-        for i, leg in enumerate(self.legs):
-            if not leg.grounded():
-                out.append((i, 0.0, leg.swing_time_remaining_s()))
-            if self.move_state is MoveState.STOPPING:
-                continue                                  # only swings already in flight
-            t = (1.0 - self._psi[i]) * P                  # time until this leg's next swing
-            while t < horizon_s:
-                out.append((i, t, t + T))
-                t += P
-        out.sort(key=lambda s: s[1])
-        return out
+    @property
+    def gait(self) -> Gait: return self.scheduler.gait
+    def grounded(self) -> bool: return all(leg.grounded() for leg in self.legs)
+    def idle(self) -> bool: return self.scheduler.settled() and self.grounded()
+    def swing_legs(self): return [i for i, leg in enumerate(self.legs) if not leg.grounded()]
+    def contact_at(self, t: float) -> List[bool]: return self.scheduler.contact_at(t)
 
     def foot_positions_body(self) -> List[Vec3]:
         return [leg_to_body_frame(i, self.legs[i].cur_pos()) for i in range(4)]
@@ -132,86 +105,9 @@ class LegController:
     def landing_targets_body(self) -> List[Vec3]:
         return [leg_to_body_frame(i, self.legs[i].nom_land_pos()) for i in range(4)]
 
-    # -------------------------- internals --------------------------
-    def _set_state(self, new: MoveState) -> None:
-        old, self.move_state = self.move_state, new
-
-        if new is MoveState.WALKING and old is MoveState.IDLE:
-            for leg in self.legs:
-                leg.resume_stance()
-            gait = self._select_gait()
-            if not self._set_gait(gait, self.start_push_s):
-                self._schedule_from(self._after(self._last_swing_leg), self.start_push_s)
-
-        elif new is MoveState.WALKING and old is MoveState.STOPPING:
-            pass    # the clock was frozen, not reset: just let it run on from where it stopped
-
-        elif new is MoveState.IDLE:
-            self.swing_leg = -1
-            for leg in self.legs:
-                leg.hold()
-
-    def _most_overdue_leg(self) -> int:
-        best, best_d = -1, -1.0
-        for i, leg in enumerate(self.legs):
-            cur = leg.cur_pos()
-            d = math.hypot(cur.x, cur.y)
-            if d > best_d:
-                best, best_d = i, d
-        return best
-
-    def _select_gait(self) -> Gait:
-        return GAIT_WALK_B if self._cmd < 0 else GAIT_WALK_F
-
-    def _after(self, last: int) -> int:
-        o = self._gait.order
-        if last < 0:
-            return o[0]
-        return o[(o.index(last) + 1) % len(o)]
-
-    def _schedule_from(self, first: int, delay_s: float) -> None:
-        o, offs = self._gait.order, self._gait.phase_offsets
-        i0 = o.index(first)
-        tau0 = delay_s / self.period_s
-        for j in range(4):
-            self._psi[o[(i0 + j) % 4]] = 1.0 - (tau0 + offs[j])
-
-    def _advance_clock(self, dt_s: float) -> None:
-        dphase = dt_s / self.period_s
-        for i, leg in enumerate(self.legs):
-            self._psi[i] += dphase
-            if self._psi[i] >= 1.0:
-                self._psi[i] -= 1.0
-                if leg.grounded():
-                    self._start_swing(i)
-
-    def _start_swing(self, i: int) -> None:
-        self._last_swing_leg = i
-        self.swing_leg = i
-        self.legs[i].start_swing()
-
-    def _set_gait(self, gait: Gait, delay_s: Optional[float] = None) -> bool:
-        if gait is self._gait:
-            return False
-        if delay_s is None:
-            delay_s = max(min(1.0 - p for p in self._psi), 0.0) * self.period_s
-        self._gait = gait
-        uniform = all(abs(o - 0.25 * j) < 1e-9 for j, o in enumerate(gait.phase_offsets))
-        first = (self._last_swing_leg if uniform and self._last_swing_leg >= 0
-                else gait.order[0])
-        self._schedule_from(first, delay_s)
-        return True
-
     @property
-    def timing(self):      return self._gait.timing
+    def period_s(self): return self.scheduler.gait.period_s
     @property
-    def period_s(self):    return self._gait.timing.period_s
+    def duty(self): return self.scheduler.gait.duty
     @property
-    def t_stance_s(self):  return self._gait.timing.t_stance_s
-    @property
-    def duty(self):        return self.t_stance_s / self.period_s          # fraction of the cycle a foot is on the ground
-    @property
-    def swing_s(self):     return (1.0 - self.duty) * self.period_s        # swing length follows from the duty
-    @property
-    def v_max_mm_s(self):  return self._gait.timing.v_max_mm_s
-    
+    def swing_s(self): return self.scheduler.gait.swing_s

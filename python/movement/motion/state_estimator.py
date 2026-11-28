@@ -1,18 +1,16 @@
 """
-Python port of the Cheetah-style kinematic Kalman filter (state_estimator.cpp/.h).
+Python port of the Cheetah-style kinematic Kalman filter.
 
     x = [ p_body(3), v_body(3), p_foot_FL(3), p_foot_FR(3), p_foot_BR(3), p_foot_BL(3) ]  (world, m)
 
-predict : p += v dt, v constant (no accelerometer), feet stationary
-measure : foot position relative to body (leg FK), body velocity from stance-foot
-          kinematics (-R (w x r + dr)), and foot height = 0 on flat ground
-
-Orientation + gyro play the role of the IMU and come from MuJoCo (see make_imu).
-Position + linear velocity come from the filter.
+Changes for dynamic gaits:
+  * accelerometer drives the predict step (if imu.accel_m_s2 is present): velocity no longer decays/drifts
+    through flight and impacts, and the ballistic hack is only a fallback.
+  * optional contact_hint_fn: per-foot "is loaded" confidence in [0,1] (servo load / current / impact detector)
+    gates the schedule-based trust, so late touchdowns are distrusted and early ones partially trusted.
 """
-
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from typing import Callable, Optional, Sequence
 
 import mujoco
 import numpy as np
@@ -21,17 +19,11 @@ from movement.motion.mpc import State
 from movement.motion.imu import ImuData
 
 NL = 4
-NS = 6 + 3 * NL   # 18
-NY = 7 * NL       # 28: 12 pos + 12 vel + 4 height
-
-
-# ----------------------------------------------------------------------
-# Data containers
-# ----------------------------------------------------------------------
+NS = 6 + 3 * NL
+NY = 7 * NL
 
 
 def rot_from_rpy(rpy: np.ndarray) -> np.ndarray:
-    """rpy = (roll, pitch, yaw) [rad], ZYX convention -> body-to-world rotation."""
     r, p, y = rpy
     cr, sr = np.cos(r), np.sin(r)
     cp, sp = np.cos(p), np.sin(p)
@@ -42,30 +34,27 @@ def rot_from_rpy(rpy: np.ndarray) -> np.ndarray:
     return Rz @ Ry @ Rx
 
 
-# ----------------------------------------------------------------------
-# Estimator
-# ----------------------------------------------------------------------
 @dataclass
 class EstimatorConfig:
-    # Replace the C++ LegController dependencies with callables:
-    foot_rel_body_fn: Callable[[], np.ndarray]   # -> (NL, 3) foot positions in body frame [m]
-    swing_leg_fn: Callable[[], int]              # -> index of swing leg, -1 = all feet planted
+    foot_rel_body_fn: Callable[[], np.ndarray]
+    swing_leg_fn: Callable[[], Sequence[int]]
+    contact_hint_fn: Optional[Callable[[], np.ndarray]] = None   # -> (NL,) in [0,1]; 1 = foot clearly loaded
 
-    gravity_z: float = -9.81   # only used to fill State.g
+    gravity_z: float = -9.81
 
-    # Process noise (scaled by dt each tick)
     process_pos: float = 1.0 / 20.0
-    process_vel: float = 9.8 / 20.0
+    process_vel: float = 9.8 / 20.0            # used when there is NO accelerometer
+    process_vel_accel: float = 1.0 / 20.0      # used when the accelerometer drives the predict step
     process_foot: float = 1.0
 
-    # Measurement noise
     meas_foot_pos: float = 0.001
     meas_foot_vel: float = 0.1
     meas_foot_height: float = 0.001
 
-    high_suspect: float = 100.0        # noise multiplier (1 + (1-trust)*k) for non-stance feet
-    touchdown_trust_s: float = 0.05    # trust ramps 0 -> 1 over this time after touchdown
-    foot_vel_alpha: float = 0.5        # low-pass weight of newest finite-difference foot velocity
+    high_suspect: float = 100.0
+    touchdown_trust_s: float = 0.05
+    early_touchdown_cap: float = 0.5           # max trust for a scheduled-swing foot the hint says is loaded
+    foot_vel_alpha: float = 0.5
 
     init_var_pos: float = 1e-2
     init_var_vel: float = 1e-2
@@ -87,9 +76,7 @@ class StateEstimator:
         self.r_prev = np.zeros((NL, 3))
         self.dr = np.zeros((NL, 3))
 
-    # ------------------------------------------------------------------
     def reset(self, p0: np.ndarray, v0: np.ndarray, imu: ImuData) -> None:
-        """Init at a known pose."""
         if not imu.valid:
             return
         rpy = np.asarray(imu.rpy_rad, dtype=float)
@@ -118,22 +105,25 @@ class StateEstimator:
         self.initialized = True
         self._publish(rpy, R, gyro)
 
-    # ------------------------------------------------------------------
+    def _world_accel(self, imu: ImuData, R: np.ndarray) -> Optional[np.ndarray]:
+        f = getattr(imu, "accel_m_s2", None)          # body-frame specific force (reads +g on z at rest)
+        if f is None:
+            return None
+        return R @ np.asarray(f, dtype=float) + np.array([0.0, 0.0, self.cfg.gravity_z])
+
     def update(self, dt: float, imu: ImuData) -> State:
-        """One filter tick. Call every control tick."""
         if not imu.valid or dt <= 0.0:
-            return self.state                      # hold last estimate
+            return self.state
         if not self.initialized:
             self.reset(np.zeros(3), np.zeros(3), imu)
 
         c = self.cfg
         rpy = np.asarray(imu.rpy_rad, dtype=float)
-        gyro = np.asarray(imu.gyro_rad_s, dtype=float)   # body frame
+        gyro = np.asarray(imu.gyro_rad_s, dtype=float)
         R = rot_from_rpy(rpy)
 
         self._update_contact(dt)
 
-        # Foot kinematics in body frame + filtered finite-difference foot velocity
         r = self._foot_rel_body()
         for i in range(NL):
             dr_raw = (r[i] - self.r_prev[i]) / dt if self.have_prev else np.zeros(3)
@@ -141,16 +131,20 @@ class StateEstimator:
             self.r_prev[i] = r[i]
         self.have_prev = True
 
-        # ---------------- predict (constant velocity) ----------------
+        # ---------------- predict ----------------
+        acc = self._world_accel(imu, R)
         A = np.eye(NS)
         A[0:3, 3:6] = dt * np.eye(3)
         self.x = A @ self.x
-        if self.trust.max() < 0.5:          # no trusted foot: ballistic
-            self.x[5] += c.gravity_z * dt
+        if acc is not None:
+            self.x[0:3] += 0.5 * acc * dt * dt
+            self.x[3:6] += acc * dt
+        elif self.trust.max() < 0.5:
+            self.x[5] += c.gravity_z * dt             # fallback: ballistic
 
         q_diag = np.zeros(NS)
         q_diag[0:3] = dt * c.process_pos
-        q_diag[3:6] = dt * c.process_vel
+        q_diag[3:6] = dt * (c.process_vel_accel if acc is not None else c.process_vel)
         for i in range(NL):
             s = 1.0 + (1.0 - self.trust[i]) * c.high_suspect
             q_diag[6 + 3 * i: 9 + 3 * i] = dt * c.process_foot * s
@@ -169,19 +163,16 @@ class StateEstimator:
             trust = self.trust[i]
             scale = 1.0 + (1.0 - trust) * c.high_suspect
 
-            p_f = R @ r[i]   # body -> foot, world axes
+            p_f = R @ r[i]
 
-            # (1) foot position relative to body: p_body - p_foot = -R r
             y[ip:ip + 3] = -p_f
             C[ip:ip + 3, 0:3] = np.eye(3)
             C[ip:ip + 3, ifoot:ifoot + 3] = -np.eye(3)
 
-            # (2) body velocity from a planted foot: v_body = -R (w x r + dr)
             dp_f = R @ (np.cross(gyro, r[i]) + self.dr[i])
             y[iv:iv + 3] = (1.0 - trust) * v_pred + trust * (-dp_f)
             C[iv:iv + 3, 3:6] = np.eye(3)
 
-            # (3) planted foot height = 0 (flat ground)
             y[ih] = (1.0 - trust) * (pz_pred + p_f[2])
             C[ih, ifoot + 2] = 1.0
 
@@ -189,11 +180,10 @@ class StateEstimator:
             Rd[iv:iv + 3] = c.meas_foot_vel * scale
             Rd[ih] = c.meas_foot_height * scale
 
-        # ---------------- update ----------------
         innov = y - C @ self.x
         CP = C @ self.P
         S = CP @ C.T + np.diag(Rd)
-        K = np.linalg.solve(S, CP).T          # P and S are symmetric
+        K = np.linalg.solve(S, CP).T
 
         self.x = self.x + K @ innov
         self.P = (np.eye(NS) - K @ C) @ self.P
@@ -202,45 +192,34 @@ class StateEstimator:
         self._publish(rpy, R, gyro)
         return self.state
 
-    # ------------------------------------------------------------------
     def _foot_rel_body(self) -> np.ndarray:
         return np.asarray(self.cfg.foot_rel_body_fn(), dtype=float).reshape(NL, 3)
 
     def _update_contact(self, dt):
-        sw = self.cfg.swing_leg_fn()
-        sw = {sw} if isinstance(sw, int) else set(sw)
         c = self.cfg
+        sw = c.swing_leg_fn()
+        sw = {sw} if isinstance(sw, int) else set(sw)
+        hint = None if c.contact_hint_fn is None else np.clip(np.asarray(c.contact_hint_fn(), float), 0.0, 1.0)
         for i in range(NL):
+            h = 1.0 if hint is None else float(hint[i])
             if i in sw:
                 self.t_stance[i] = 0.0
-                self.trust[i] = 0.0
+                self.trust[i] = 0.0 if hint is None else c.early_touchdown_cap * h   # early touchdown
             else:
                 self.t_stance[i] += dt
-                self.trust[i] = min(1.0, self.t_stance[i] / c.touchdown_trust_s) if c.touchdown_trust_s > 0 else 1.0
+                ramp = min(1.0, self.t_stance[i] / c.touchdown_trust_s) if c.touchdown_trust_s > 0 else 1.0
+                self.trust[i] = ramp * h                                              # late/slipping foot
 
     def _publish(self, rpy: np.ndarray, R: np.ndarray, gyro: np.ndarray) -> None:
         s = self.state
         s.pos = self.x[0:3].copy()
         s.linear_vel = self.x[3:6].copy()
         s.roll, s.pitch, s.yaw = map(float, rpy)
-        s.angular_vel = R @ gyro      # world frame, as the MPC expects
+        s.angular_vel = R @ gyro
         s.g = self.cfg.gravity_z
 
 
-# ----------------------------------------------------------------------
-# MuJoCo adapters
-# ----------------------------------------------------------------------
 class MujocoFootKinematics:
-    """
-    Stand-in for LegController::footPositionsBody().
-
-    Returns foot positions in the body frame [m]. `foot_ids` are MuJoCo site ids (default)
-    or geom ids (kind="geom"), ordered to match the estimator's leg order (FL, FR, BR, BL).
-
-    The body-frame origin is taken as the body's CoM (data.xipos), matching the estimator's
-    assumption. Use origin="frame" to use the body frame origin (data.xpos) instead.
-    """
-
     def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, body_id: int,
                  foot_ids: Sequence[int], kind: str = "site", origin: str = "com"):
         assert len(foot_ids) == NL
@@ -251,7 +230,7 @@ class MujocoFootKinematics:
 
     def __call__(self) -> np.ndarray:
         d = self.data
-        R = d.xmat[self.body_id].reshape(3, 3)                  # body -> world
+        R = d.xmat[self.body_id].reshape(3, 3)
         origin = d.xipos[self.body_id] if self.origin == "com" else d.xpos[self.body_id]
         world = d.site_xpos if self.kind == "site" else d.geom_xpos
         return np.array([R.T @ (world[i] - origin) for i in self.foot_ids])

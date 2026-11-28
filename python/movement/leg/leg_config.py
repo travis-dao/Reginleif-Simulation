@@ -58,6 +58,8 @@ FEMUR_LENGTH_MM = 123.0
 TIBIA_LENGTH_MM = 160.0
 BODY_COXA_X_MM = 15.0
 
+_FOOT_NEUTRAL_MAG = Vec3(80.0, 90.0, -30.0)
+_LEG_BASE_MAG = Vec3(34.0, 43.5, 0.0)
 
 class Movement:
     SWING_DURATION_S = 0.25
@@ -123,8 +125,6 @@ _T = Movement.SWING_DURATION_S
 GAIT_WALK_F = Gait("WALK_F", Movement.ORDER_WALK_F, GaitTiming(_T, duty_zheta=4.0))
 GAIT_WALK_B = Gait("WALK_B", Movement.ORDER_WALK_B, GaitTiming(_T * 1.25, duty_zheta=5.0, step_length_mm=80), direction=-1.0)
 
-_FOOT_NEUTRAL_MAG = Vec3(75.0, 90.0, -30.0)
-_LEG_BASE_MAG = Vec3(34.0, 43.5, 0.0)
 _QUADRANT_SIGN = (
     Vec3(+1, +1, +1),  # Front Left
     Vec3(+1, -1, +1),  # Front Right

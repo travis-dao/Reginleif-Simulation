@@ -55,7 +55,7 @@
     <material name="floor_mat" texture="grid" texrepeat="5 5" reflectance="0.1" />
   </asset>
   <worldbody>
-    <body name="base" pos="0 0 0.5">
+    <body name="base" pos="0 0 0.045">
       <freejoint name="root" />
       <body name="base_rot" pos="0 0 0" quat="0.707107 0 0 0.707107">
         <geom quat="1 0 0 0" type="mesh" rgba="0.7 0.7 0.7 1" mesh="base_servo___horn_13" contype="0" conaffinity="0" />
@@ -161,17 +161,17 @@
   </worldbody>
   <option timestep="0.002" />
   <actuator>
-    <position name="leg2_coxa_act" joint="leg2_coxa" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg2_femur_act" joint="leg2_femur" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg2_tibia_act" joint="leg2_tibia" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg1_coxa_act" joint="leg1_coxa" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg1_femur_act" joint="leg1_femur" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg1_tibia_act" joint="leg1_tibia" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg3_coxa_act" joint="leg3_coxa" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg3_femur_act" joint="leg3_femur" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg3_tibia_act" joint="leg3_tibia" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg0_coxa_act" joint="leg0_coxa" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg0_femur_act" joint="leg0_femur" kp="30.0" forcerange="-9.4 9.4" />
-    <position name="leg0_tibia_act" joint="leg0_tibia" kp="30.0" forcerange="-9.4 9.4" />
+    <position name="leg2_coxa_act" joint="leg2_coxa" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg2_femur_act" joint="leg2_femur" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg2_tibia_act" joint="leg2_tibia" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg1_coxa_act" joint="leg1_coxa" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg1_femur_act" joint="leg1_femur" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg1_tibia_act" joint="leg1_tibia" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg3_coxa_act" joint="leg3_coxa" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg3_femur_act" joint="leg3_femur" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg3_tibia_act" joint="leg3_tibia" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg0_coxa_act" joint="leg0_coxa" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg0_femur_act" joint="leg0_femur" kp="50" forcerange="-2.9 2.9" />
+    <position name="leg0_tibia_act" joint="leg0_tibia" kp="50" forcerange="-2.9 2.9" />
   </actuator>
 </mujoco>
