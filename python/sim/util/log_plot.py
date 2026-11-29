@@ -1,4 +1,4 @@
-# python python/sim/util/log_plot.py --log python/sim/log/main.npz
+# python python/sim/util/log_plot.py
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -84,7 +84,7 @@ def plot(args):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
 
-    ap.add_argument("--log", type=str, required=True, help="path to log .npz file")
+    ap.add_argument("--log", type=str, default="python/sim/log/main.npz", help="path to log .npz file")
 
     args = ap.parse_args()
     plot(args)
