@@ -49,7 +49,7 @@ def rot_from_rpy(rpy: np.ndarray) -> np.ndarray:
 class EstimatorConfig:
     # Replace the C++ LegController dependencies with callables:
     foot_rel_body_fn: Callable[[], np.ndarray]   # -> (NL, 3) foot positions in body frame [m]
-    swing_leg_fn: Callable[[], int]              # -> index of swing leg, -1 = all feet planted
+    stance_fn: Callable[[], Sequence[bool]]      # -> (NL,) True = foot in stance (any gait, 0..4 swing legs)
 
     gravity_z: float = -9.81   # only used to fill State.g
 
@@ -205,11 +205,11 @@ class StateEstimator:
         return np.asarray(self.cfg.foot_rel_body_fn(), dtype=float).reshape(NL, 3)
 
     def _update_contact(self, dt: float) -> None:
-        """Crawl gait: exactly one swing leg at a time (-1 = all feet planted)."""
+        """Any gait: per-leg stance flags (walk/trot/pace/bound/pronk, incl. flight phases)."""
         c = self.cfg
-        swing = int(c.swing_leg_fn())
+        stance = list(c.stance_fn())
         for i in range(NL):
-            if i == swing:
+            if not stance[i]:
                 self.t_stance[i] = 0.0
                 self.trust[i] = 0.0
             else:

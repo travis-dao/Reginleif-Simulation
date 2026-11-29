@@ -13,7 +13,6 @@ PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
 from movement.leg.leg_controller import LegController
-from movement.leg.leg_config import Movement
 from movement.motion.mpc import MPC, MPCConfig
 from movement.motion.core import Core
 from movement.motion.imu import Imu
@@ -51,8 +50,7 @@ lc = LegController(model, data)
 imu = Imu(model, data, "base")
 
 # z_des is latched from the measured standing height once the robot has settled
-core = Core(mpc, lc, z_des_m=0.0, solve_period_s=cfg.MPC_DT,
-            gain_mm_per_n=cfg.MPC_GAIN, gravity_z_mps2=float(model.opt.gravity[2]), ramp_s=0.1)
+core = Core(mpc, lc, z_des_m=0.0, solve_period_s=cfg.MPC_DT, gain_mm_per_n=cfg.MPC_GAIN, gravity_z_mps2=float(model.opt.gravity[2]), ramp_s=0.1)
 
 # start the estimator at the known spawn pose (the estimate lives in this world frame from here on)
 _jnt = model.body_jntadr[body_id]
@@ -87,14 +85,13 @@ def sim():
 
             
             state_visualizer.update(
-                swing_leg=Movement.index_name(lc.swing_leg),
-                gait=Movement.order_name(lc._gait.order),
+                gait=lc.current_gait.name,
                 vel_cmd=core.v_cmd_mps * 1e3,
                 vel_real=lc._v,
                 vel_est=core.estimator.state.linear_vel[0] * 1e3,
                 yaw_cmd=core.yaw_rate_cmd,
                 yaw_real=lc._w,
-                leg_duty=lc._gait.timing.duty
+                leg_duty=lc.current_gait.duty
             )
 
             # Engage MPC once the robot has settled.
@@ -110,7 +107,7 @@ def sim():
 
             if mpc_active:
                 core.step(dt)
-                # logger(core, data.time)
+                logger(core, data.time)
 
             lc.update(dt, core.estimator.state)
 
@@ -126,4 +123,4 @@ if __name__ == "__main__":
     input_controller.stop()
     # input_visualizer.close()
     state_visualizer.close()
-    # logger.save("python/sim/log/main.npz")
+    logger.save("python/sim/log/main.npz")

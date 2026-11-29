@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Sequence, Tuple
 
 
@@ -8,11 +8,13 @@ Leg 0 | coxa=135.00, femur=37.03, tibia=112.71
 Leg 1 | coxa=45.00, femur=142.97, tibia=67.29
 Leg 2 | coxa=135.00, femur=142.97, tibia=67.29
 Leg 3 | coxa=45.00, femur=37.03, tibia=112.71
+
+Gait definitions (period / duty / phase offsets / step height / reach) now live in
+movement.motion.gait. This module only holds geometry and shared types.
 '''
 
-# --------------------------------------------------------------------------
-# types (reconstructed from usage)
-# --------------------------------------------------------------------------
+# --------------------------- types ---------------------------
+
 @dataclass
 class Vec3:
     x: float = 0.0
@@ -51,9 +53,7 @@ class Theta3:
     tibia: float = 0.0
 
 
-# --------------------------------------------------------------------------
-# leg geometry
-# --------------------------------------------------------------------------
+# --------------------------- leg geometry ---------------------------
 FEMUR_LENGTH_MM = 123.0
 TIBIA_LENGTH_MM = 160.0
 BODY_COXA_X_MM = 15.0
@@ -61,75 +61,6 @@ BODY_COXA_X_MM = 15.0
 c_max = FEMUR_LENGTH_MM + TIBIA_LENGTH_MM
 c_min = abs(FEMUR_LENGTH_MM - TIBIA_LENGTH_MM)
 
-
-class Movement:
-    STEP_LENGTH_MM = 100.0
-    STEP_HEIGHT_MM = 40.0
-    SWING_DURATION_S = 0.3
-    GAP_DURATION_S = SWING_DURATION_S / 4 # 1/4 of swing duration seems to work well
-
-    # indexed by (current swing leg + 1); index 0 is "no leg yet" (-1)
-    ORDER_WALK_F: Tuple[int, ...] = (0, 2, 1, 3)
-    ORDER_WALK_B: Tuple[int, ...] = (2, 0, 3, 1)
-    ORDER_TURN_R: Tuple[int, ...] = (1, 2, 3, 0)
-    ORDER_TURN_L: Tuple[int, ...] = (0, 3, 2, 1)
-
-    @classmethod
-    def order_name(cls, order: Tuple[int, ...]) -> str:
-        for name, value in vars(cls).items():
-            if name.startswith("ORDER_") and value == order:
-                return name
-        return str(order)
-    
-    @classmethod
-    def index_name(cls, index: int) -> str:
-        return {
-            -1: "None",
-            0: "FL",
-            1: "FR",
-            2: "BR",
-            3: "BL",
-        }.get(index, "Unknown")
-
-@dataclass(frozen=True)
-class GaitTiming:
-    swing_s: float                    # leg in the air
-    gap_s: float                      # min all-grounded gap (used for STOPPING/IDLE)
-    duty_zheta: float = 4.0           # your "zheta"; larger = more overlap
-    step_length_mm: float = 100.0
-    step_height_mm: float = 40.0
-
-    @property
-    def duty(self) -> float:
-        return 1.0 - self.swing_s / (self.duty_zheta * (self.swing_s + self.gap_s))
-
-    @property
-    def period_s(self) -> float:
-        return self.swing_s / (1.0 - self.duty)
-
-    @property
-    def t_stance_s(self) -> float:
-        return self.duty * self.period_s
-
-    @property
-    def v_max_mm_s(self) -> float:
-        return self.step_length_mm / self.t_stance_s
-
-@dataclass(frozen=True)
-class Gait:
-    name: str
-    order: Tuple[int, ...]
-    timing: GaitTiming
-    # phase offset (fraction of period) of the k-th leg in `order`
-    phase_offsets: Tuple[float, ...] = (0.0, 0.25, 0.5, 0.75)
-
-
-_T, _G = Movement.SWING_DURATION_S, Movement.GAP_DURATION_S
-
-GAIT_WALK_F = Gait("WALK_F", Movement.ORDER_WALK_F, GaitTiming(_T,       _G,     duty_zheta=3.8))
-GAIT_WALK_B = Gait("WALK_B", Movement.ORDER_WALK_B, GaitTiming(_T * 1.3,       _G * 1.3,     duty_zheta=4.0))
-GAIT_TURN_R = Gait("TURN_R", Movement.ORDER_TURN_R, GaitTiming(_T * 1.5, _G * 4, duty_zheta=4.0))
-GAIT_TURN_L = Gait("TURN_L", Movement.ORDER_TURN_L, GaitTiming(_T * 1.5, _G * 4, duty_zheta=4.0))
 
 _FOOT_NEUTRAL_MAG = Vec3(90.0, 90.0, -30.0)
 _LEG_BASE_MAG = Vec3(34.0, 43.5, 0.0)

@@ -1,12 +1,3 @@
-"""Glue between LegController (mm, body frame, leg-by-leg gait) and MPC (m, N, world frame).
-
-Per control tick:
-    s = core.estimate(dt, imu)              # state estimator (Kalman filter), EVERY tick
-    core.step(dt, data.time)                # solve MPC (every solve_period) -> push foot offsets
-    leg_ctrl.update(dt, imu)                # gait + offsets -> servo angles
-    leg_ctrl.update_model_angles()
-"""
-
 from typing import List, Optional
 from enum import Enum, auto
 
@@ -14,25 +5,18 @@ import numpy as np
 
 from movement.leg.leg_config import Vec3
 from movement.leg.leg_controller import LegController
+from movement.motion.gait import Gait, GAITS
 from movement.motion.mpc import MPC, MPCProblem, MPCResult, State, NX, NUM_LEGS
-from movement.motion.util import (
-    foot_forces_to_positions,
-    rotation_matrix_yaw,
-    world_vector_to_leg_frame,
-)
+from movement.motion.util import foot_forces_to_positions, rotation_matrix_yaw, world_vector_to_leg_frame
 from movement.motion.state_estimator import StateEstimator, EstimatorConfig, ImuData
 
 MM = 1e-3
-def _v_m(v: Vec3) -> np.ndarray:
-    """Vec3 in mm -> ndarray in m."""
-    return np.array([v.x, v.y, v.z]) * MM
-
-def _wrap(a: float) -> float:
-    return (a + np.pi) % (2 * np.pi) - np.pi
+def _v_m(v: Vec3) -> np.ndarray: return np.array([v.x, v.y, v.z]) * MM
+def _wrap(a: float) -> float: return (a + np.pi) % (2 * np.pi) - np.pi
 
 class Mode(Enum):
-    STAND = auto()   # lc IDLE, holding position
-    WALK = auto()    # lc WALKING or STOPPING
+    STAND = auto()   # scheduler settled in STAND, holding position
+    WALK = auto()    # any moving gait, or a stop still in progress
 
 class Core:
     def __init__(
@@ -41,9 +25,10 @@ class Core:
         leg_ctrl: LegController,
         z_des_m: float,
         yaw_des: Optional[float] = None,
+        gait: Gait = GAITS["walk"],
         solve_period_s: float = 0.03,
         gain_mm_per_n: float = 1.0,
-        max_corr_mm: float = 12.0,
+        max_corr_mm: float = 30.0,
         ramp_s: float = 1.0,
         gravity_z_mps2: float = -9.81,
     ):
@@ -57,6 +42,10 @@ class Core:
         self.ramp_s = ramp_s            # gain fades 0 -> full after engage
         self._t_engaged = 0.0
 
+        self.gait: Gait = gait if not gait.is_stand else GAITS["walk"]   # gait used while moving
+        self.lc.moving_gait = self.gait
+        self._weights_gait: Optional[Gait] = None   # gait whose mpc_Q is currently loaded
+
         self.mode = Mode.STAND
         self._hold_xy = None
 
@@ -69,10 +58,10 @@ class Core:
         self.last_result: Optional[MPCResult] = None
 
         # State estimation lives in the motion subsystem: pos / linear_vel are estimated from
-        # leg kinematics + the gait's swing leg; orientation / gyro come from the IMU.
+        # leg kinematics + the per-leg stance flags; orientation / gyro come from the IMU.
         self.estimator = StateEstimator(EstimatorConfig(
             foot_rel_body_fn=self._foot_rel_body_m,
-            swing_leg_fn=self.lc.get_swing_leg,
+            stance_fn=self.lc.stance_flags,
             gravity_z=gravity_z_mps2,
         ))
         self.state: State = self.estimator.state
@@ -80,6 +69,16 @@ class Core:
         self._v_prev = 0.0
 
     # ------------------------------------------------------------------
+    def set_gait(self, gait: Gait) -> None:
+        """Choose the gait used while moving (walk / trot / pace / bound / pronk).
+        Takes effect at the next cycle boundary; the scheduler finishes in-flight swings first."""
+        if gait.is_stand:
+            return
+        self.gait = gait
+        self.lc.moving_gait = gait
+        if self.mode is Mode.WALK:
+            self.lc.request_gait(gait)
+
     def reset(self, p0: np.ndarray, v0: np.ndarray, imu: ImuData) -> None:
         """Init the estimator at a known pose (sim: spawn pose; hardware: zeros / neutral)."""
         self.estimator.reset(p0, v0, imu)
@@ -94,6 +93,17 @@ class Core:
         """Foot positions in the body frame, (4, 3) in metres (the estimator's FK input)."""
         return np.array([_v_m(p) for p in self.lc.foot_positions_body()])
 
+    def _sync_mpc_weights(self) -> None:
+        """Load the active gait's Q (gait.mpc_Q) into the MPC when the gait changes.
+        Needs MPC.set_Q(seq of NX floats); silently skipped if the MPC has no such method."""
+        g = self.lc.current_gait
+        if g is self._weights_gait:
+            return
+        self._weights_gait = g
+        set_q = getattr(self.mpc, "set_Q", None)
+        if set_q is not None and g.mpc_Q is not None:
+            set_q(np.asarray(g.mpc_Q, dtype=float))
+
     # ------------------------------------------------------------------
     def step(self, dt_s: float) -> Optional[MPCResult]:
         """MPC tick; solves from the latest estimate() every solve_period."""
@@ -102,19 +112,21 @@ class Core:
         if self._t_since < self.period:
             return self.last_result
 
+        self._update_gait(self.v_cmd_mps, self.yaw_rate_cmd)
+
         elapsed = self._t_since
         self._t_since = 0.0
         s0 = self.state
         self.lc.set_body_command(self.v_cmd_mps / MM, self.yaw_rate_cmd)
         self._update_mode(s0)
+        self._sync_mpc_weights()
 
         # unwrap yaw_des against the measured yaw and leash it
-        # print(s0.yaw - self.yaw_des)
         self.yaw_des = s0.yaw + float(np.clip(_wrap(self.yaw_des - s0.yaw), -self.yaw_leash_rad, self.yaw_leash_rad))
         x_ref = self._reference(s0)
         if self.mode is Mode.WALK:
             self.yaw_des += self.lc.body_twist()[1] * elapsed
-        contact = self._contact_schedule()
+        contact = self.lc.contact_table(self.mpc.N, self.mpc.cfg.dt)
         feet = self._foot_rel_pos(s0, x_ref, contact)
 
         res = self.mpc.solve(MPCProblem(x0=s0, x_ref=x_ref, foot_rel_pos=feet, contact=contact))
@@ -122,7 +134,6 @@ class Core:
         if res.success:  # on failure keep the last good offsets
             # Convert forces to foot position corrections
             self._offsets = self._to_offsets(res.u0.foot_ground_force, contact[0], s0.yaw)
-            # print(self._offsets)
         self.lc.apply_mpc_corrections(self._offsets)
         return res
 
@@ -154,15 +165,6 @@ class Core:
             x[12] = s0.g
             out.append(x)
         return out
-
-    def _contact_schedule(self) -> List[List[bool]]:
-        N, dt = self.mpc.N, self.mpc.cfg.dt
-        contact = [[True] * NUM_LEGS for _ in range(N)]
-        for leg, t0, t1 in self.lc.swing_schedule(N * dt):
-            for k in range(N):
-                if t0 <= (k + 0.5) * dt < t1:
-                    contact[k][leg] = False
-        return contact
 
     def _foot_rel_pos(self, s0: State, x_ref, contact) -> List[np.ndarray]:
         """Foot minus CoM, world frame, metres, per step.
@@ -209,7 +211,6 @@ class Core:
 
         return [world_vector_to_leg_frame(c, yaw) for c in corr_w]
 
-    
     def _foot_positions_world(self, s0: State) -> np.ndarray:
         """Return FL, FR, BR, BL foot positions in world coordinates (m)."""
         R = rotation_matrix_yaw(s0.yaw)
@@ -223,11 +224,17 @@ class Core:
     def _update_mode(self, s0):
         moving = abs(self.v_cmd_mps) > 1e-3 or abs(self.yaw_rate_cmd) > 1e-3
         if moving:
-            self.lc.request_start()
+            self.lc.request_gait(self.gait)
             self.mode = Mode.WALK
         else:
-            self.lc.request_stop()
+            self.lc.request_gait(GAITS["stand"])
             if self.mode is Mode.WALK and self.lc.is_idle():
                 self._hold_xy = s0.pos[:2].copy()
                 self.yaw_des = s0.yaw            # latch heading too
                 self.mode = Mode.STAND
+
+    def _update_gait(self, cmd_v_mps: float, cmd_yaw_rate: float) -> None:
+        if abs(cmd_v_mps) > 1e-3:
+            self.set_gait(GAITS["walk"] if cmd_v_mps > 0.0 else GAITS["walk_b"])
+        if abs(cmd_v_mps) < 1e-3 and abs(cmd_yaw_rate) > 1e-3:
+            self.set_gait(GAITS["turn_r"] if cmd_yaw_rate < 0.0 else GAITS["turn_l"])

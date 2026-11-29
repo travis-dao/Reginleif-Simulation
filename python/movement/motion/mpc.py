@@ -226,6 +226,12 @@ class MPC:
             shape=(n, n))
         return tag.data.astype(int) - 1  # +1/-1: keeps index 0 from being an explicit zero
 
+    def set_Q(self, Q_diag: np.ndarray) -> None:
+        """Change the state weights (Q) at runtime."""
+        cfg = self.cfg
+        cfg.Q_diag = np.asarray(Q_diag, dtype=float)
+        self.L_diag = np.tile(cfg.Q_diag, self.N)
+
     # -- 1 -------------------------------------------------------------------
     def build_discrete_models(self, p: MPCProblem) -> None:
         self.models = []

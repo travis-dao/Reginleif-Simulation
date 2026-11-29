@@ -37,10 +37,15 @@ class Gait:
 
 STAND = Gait("stand", 0.30, 1.00, (0.0, 0.0, 0.0, 0.0))
 WALK  = Gait("walk",  1.6,  0.75, (0.75, 0.25, 0.5, 0.0), step_height_mm=40.0)   # swing 0.4 s
+WALK_B  = Gait("walk_b",  2.0,  0.8, (0.5, 0.0, 0.75, 0.25), step_height_mm=40.0, max_reach_mm=40.0)   # swing 0.4 s
+TURN_R  = Gait("turn_r",  2.0,  0.8, (0.0, 0.75, 0.5, 0.25), step_height_mm=40.0, max_reach_mm=40.0)   # swing 0.4 s
+TURN_L  = Gait("turn_l",  2.0,  0.8, (0.75, 0.0, 0.25, 0.5), step_height_mm=40.0, max_reach_mm=40.0)   # swing 0.4 s
 TROT  = Gait("trot",  0.35, 0.55, (0.0, 0.5, 0.0, 0.5),   step_height_mm=30.0)   # duty .55: small overlap, safer on servos
 PACE  = Gait("pace",  0.35, 0.55, (0.0, 0.5, 0.5, 0.0),   step_height_mm=30.0)
 BOUND = Gait("bound", 0.30, 0.40, (0.0, 0.0, 0.5, 0.5),   step_height_mm=35.0, mpc_Q=Q_BOUND)
 PRONK = Gait("pronk", 0.30, 0.35, (0.0, 0.0, 0.0, 0.0),   step_height_mm=35.0, mpc_Q=Q_BOUND)
+
+GAITS = {g.name: g for g in (STAND, WALK, WALK_B, TURN_R, TURN_L, TROT, PACE, BOUND, PRONK)}
 
 class GaitScheduler:
     """Single source of truth for contact: the legs AND the MPC contact table both read it.
@@ -56,6 +61,7 @@ class GaitScheduler:
         self.phi = 0.0
         self._fin = [0.0] * 4 # remaining seconds of a swing that outlives a gait switch
         self._fin_total = [1.0] * 4
+        self.last_swing = -1
 
     # -------------------------- control --------------------------
     def request(self, gait: Gait) -> None:
@@ -63,7 +69,7 @@ class GaitScheduler:
             self.pending = None
             return
         self.pending = gait
-        if self.gait.is_stand:
+        if self.gait.is_stand or gait.is_stand:
             self._apply_pending()
 
     def advance(self, dt_s: float) -> None:
@@ -71,19 +77,24 @@ class GaitScheduler:
             self._fin[i] = max(0.0, self._fin[i] - dt_s)
         if self.gait.is_stand:
             return # clock frozen while standing
+        phi_prev = self.phi
         self.phi += dt_s / self.gait.period_s
         if self.phi >= 1.0:
             self.phi -= 1.0
             if self.pending is not None:
-                self._apply_pending()
+                self._apply_pending(phi_prev, dt_s)
 
-    def _apply_pending(self) -> None:
+    def _apply_pending(self, phi_prev: Optional[float] = None, elapsed_s: float = 0.0) -> None:
+        """phi_prev = phase just BEFORE the cycle boundary. Only legs that were already airborne
+        then are finished with the old timing; a swing that would only have started at the
+        boundary is dropped (the new gait / STAND owns it)."""
         old, new = self.gait, self.pending
         if not old.is_stand:
+            phi_eval = self.phi if phi_prev is None else phi_prev
             for i in range(4):
-                ph = old.phase(i, self.phi)
-                if ph >= old.duty: # in swing under the old gait -> let it land before switching
-                    rem = (1.0 - (ph - old.duty) / (1.0 - old.duty)) * old.swing_s
+                ph = old.phase(i, phi_eval)
+                if ph >= old.duty: # airborne under the old gait -> let it land before switching
+                    rem = (1.0 - (ph - old.duty) / (1.0 - old.duty)) * old.swing_s - elapsed_s
                     if rem > self._fin[i]:
                         self._fin[i], self._fin_total[i] = rem, old.swing_s
         carry = 0.0 if (old.is_stand or new.is_stand) else self.phi * old.period_s / new.period_s
