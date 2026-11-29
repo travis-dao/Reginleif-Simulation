@@ -49,6 +49,20 @@ class LegController:
         self.body_roll = 0.0
         self.body_pitch = 0.0
 
+        # --- recenter-on-stop ---
+        self.recenter_enabled = True
+        self.recenter_swing_s = 0.35
+        self.recenter_step_mm = 20.0     # lift height for recentering swings
+        self.recenter_tol_mm = 3.0
+        self._rc_leg = -1
+        self._rc_t = 0.0
+        self.recenter_min_margin_mm = 15.0    # CoM must stay this far inside the 3-foot triangle
+        self.recenter_margin_gain = 0.5       # score weight on margin
+        self.recenter_margin_cap_mm = 40.0    # margin credit saturates here
+        self.recenter_diag_bonus_mm = 5.0     # prefer diagonal partner of the last-moved leg
+        self.recenter_com_bf = (0.0, 0.0)     # CoM (x, y) in body frame, mm; tune to your robot
+        self._rc_last = -1
+
         for i in range(4):
             self.legs[i] = Leg(i)
 
@@ -61,9 +75,13 @@ class LegController:
         return self._v, self._w
 
     def request_gait(self, gait: Gait) -> None:
-        """Queue a gait. Applied at the next cycle boundary (immediately from STAND)."""
+        """Queue a gait. Applied at the next cycle boundary (immediately from STAND).
+        A moving gait is held off while a recentering swing is airborne; Core re-requests
+        every solve, so it starts as soon as that foot has landed."""
         if not gait.is_stand:
             self.moving_gait = gait
+            if self._rc_leg >= 0:
+                return
         self.scheduler.request(gait)
 
     def request_start(self) -> None:
@@ -93,8 +111,13 @@ class LegController:
         return -1
 
     def contact_table(self, n: int, dt: float) -> List[List[bool]]:
-        """MPC contact schedule: contact[k][leg], sampled at the middle of each MPC step."""
-        return [self.scheduler.contact_at((k + 0.5) * dt) for k in range(n)]
+        table = [self.scheduler.contact_at((k + 0.5) * dt) for k in range(n)]
+        if self._rc_leg >= 0:
+            rem = self.recenter_swing_s - self._rc_t
+            for k in range(n):
+                if (k + 0.5) * dt < rem:
+                    table[k][self._rc_leg] = False
+        return table
 
     def swing_time_remaining_s(self, i: int) -> float:
         return self.legs[i].swing_time_remaining_s()
@@ -106,13 +129,101 @@ class LegController:
 
         self.scheduler.advance(dt_s)
         self._update_twist(dt_s)
+        self._update_recenter(dt_s)
 
         step_h = self.scheduler.gait.step_height_mm
+        rc_landed = False
         for i in range(4):
-            in_stance, progress = self.scheduler.leg_phase(i)
-            self.target_angles[i] = self.legs[i].update(
-                dt_s, in_stance, progress, self.scheduler.swing_s_for(i), step_h)
+            landing = None
+            h = step_h
+            if i == self._rc_leg:
+                rc_landed = self._rc_t >= self.recenter_swing_s
+                in_stance = rc_landed                    # True -> touchdown on swing_target
+                progress = min(self._rc_t / self.recenter_swing_s, 1.0)
+                swing_s = self.recenter_swing_s
+                landing = Offset.neutral_foot_pos_lf[i]  # explicit: exactly neutral
+                h = self.recenter_step_mm
+            else:
+                in_stance, progress = self.scheduler.leg_phase(i)
+                swing_s = self.scheduler.swing_s_for(i)
+            self.target_angles[i] = self.legs[i].update(dt_s, in_stance, progress, swing_s, h, landing)
             self.driver.set_angles(i, self.target_angles[i])
+
+        if rc_landed:
+            self._rc_leg = -1
+
+    # --------------------------- recenter ---------------------------
+    def _foot_err_mm(self, i: int) -> float:
+        n, t = Offset.neutral_foot_pos_lf[i], self.legs[i].foot_state.target
+        return math.hypot(t.x - n.x, t.y - n.y)
+
+    def _support_margin_mm(self, lift: int) -> float:
+        """Signed distance (mm) from the CoM to the nearest edge of the triangle formed by the
+        three feet that stay down if `lift` leaves the ground. Negative = CoM outside."""
+        pts = []
+        for j in range(4):
+            if j == lift:
+                continue
+            p = leg_to_body_frame(j, self.legs[j].foot_state.target)
+            pts.append((p.x, p.y))
+        cx, cy = self.recenter_com_bf
+        area = ((pts[1][0] - pts[0][0]) * (pts[2][1] - pts[0][1]) - (pts[1][1] - pts[0][1]) * (pts[2][0] - pts[0][0]))
+        if abs(area) < 1e-6:
+            return -1e9                                  # degenerate triangle
+        sgn = 1.0 if area > 0.0 else -1.0                # make "inside" positive for either winding
+        margin = float("inf")
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            ex, ey = pts[b][0] - pts[a][0], pts[b][1] - pts[a][1]
+            length = math.hypot(ex, ey)
+            if length < 1e-9:
+                return -1e9
+            d = sgn * (ex * (cy - pts[a][1]) - ey * (cx - pts[a][0])) / length
+            margin = min(margin, d)
+        return margin
+
+    def _pick_recenter_leg(self) -> int:
+        """Choose the next leg to recenter, or -1 if all feet are within tolerance."""
+        cands = []
+        for i in range(4):
+            err = self._foot_err_mm(i)
+            if err > self.recenter_tol_mm:
+                cands.append((i, err, self._support_margin_mm(i)))
+        if not cands:
+            self._rc_last = -1
+            return -1
+
+        safe = [c for c in cands if c[2] >= self.recenter_min_margin_mm]
+        if not safe:
+            return max(cands, key=lambda c: c[2])[0]     # least-bad: most stable lift
+
+        diag = (self._rc_last + 2) % 4 if self._rc_last >= 0 else -1
+
+        def score(c):
+            i, err, m = c
+            s = err + self.recenter_margin_gain * min(m, self.recenter_margin_cap_mm)
+            return s + (self.recenter_diag_bonus_mm if i == diag else 0.0)
+
+        return max(safe, key=score)[0]                   # ties -> lowest index
+
+    def _update_recenter(self, dt_s: float) -> None:
+        """Standing still: lift the most off-centre foot, put it on neutral, repeat.
+        One leg at a time. A swing already in the air always runs to completion, even if a
+        gait was requested meanwhile; new swings only start when fully settled."""
+        if self._rc_leg >= 0:
+            self._rc_t += dt_s
+            return
+        if not (self.recenter_enabled and self.scheduler.settled()):
+            return
+        if not all(leg.is_grounded() for leg in self.legs):   # last gait swing still landing
+            return
+        worst = self._pick_recenter_leg()
+        if worst >= 0:
+            self._rc_leg, self._rc_t = worst, 0.0
+            self._rc_last = worst
+
+    def is_recentered(self) -> bool:
+        return (self.scheduler.settled() and self._rc_leg < 0 and
+                all(self._foot_err_mm(i) <= self.recenter_tol_mm for i in range(4)))
 
     # --------------------------- mpc / kinematic helpers ---------------------------
     def apply_mpc_corrections(self, offsets_lf: List[Vec3]) -> None:

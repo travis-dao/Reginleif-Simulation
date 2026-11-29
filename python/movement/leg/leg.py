@@ -1,6 +1,7 @@
 import math
 from dataclasses import dataclass
 from enum import Enum, auto
+from typing import Optional
 
 from .leg_config import (BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM, Offset, Theta3, Vec3)
 
@@ -120,8 +121,9 @@ class Leg:
     def get_state(self) -> LegState:
         return self.leg_state
 
-    def update(self, dt_s: float, in_stance: bool, progress: float, swing_s: float, step_height_mm: float) -> Theta3:
-        """in_stance / progress / swing_s come from GaitScheduler.leg_phase / swing_s_for."""
+    def update(self, dt_s: float, in_stance: bool, progress: float, swing_s: float, step_height_mm: float, landing: Optional[Vec3] = None) -> Theta3:
+        """in_stance / progress / swing_s come from GaitScheduler.leg_phase / swing_s_for.
+        `landing` overrides the swing target chosen at liftoff (used by recentering)."""
         self.swing_s = swing_s
         self.step_height_mm = step_height_mm
 
@@ -133,7 +135,7 @@ class Leg:
             self._update_stance(dt_s)
         else:
             if self.leg_state != LegState.SWING:          # liftoff
-                self.start_swing(self.get_nominal_landing_pos())
+                self.start_swing(landing if landing is not None else self.get_nominal_landing_pos())
             self._update_swing(progress)
 
         # low-pass the MPC offset; swing legs carry no ground force -> decay to 0
