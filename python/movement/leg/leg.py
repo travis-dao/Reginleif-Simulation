@@ -170,14 +170,7 @@ class Leg:
 
         target = self.foot_state.curr.copy()
         target.y *= -1.0 if _is_right_leg(self.id) else 1.0  # flip y for right-side legs
-        angles = IK.solve(
-            target=target,
-            body_coxa_x_mm=BODY_COXA_X_MM,
-            femur_length_mm=FEMUR_LENGTH_MM,
-            tibia_length_mm=TIBIA_LENGTH_MM,
-            c_min=c_min,
-            c_max=c_max,
-        )
+        angles = IK.solve(target, BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM)
 
         if angles is not None:
             # flip angles for reverse-mounted servos (left side)
