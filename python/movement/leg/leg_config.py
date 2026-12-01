@@ -54,16 +54,16 @@ class Theta3:
 
 
 # --------------------------- leg geometry ---------------------------
-FEMUR_LENGTH_MM = 123.0
-TIBIA_LENGTH_MM = 160.0
-BODY_COXA_X_MM = 15.0
+FEMUR_LENGTH_MM = 121.0
+TIBIA_LENGTH_MM = 195.0
+BODY_COXA_X_MM = 20.0
 
 c_max = FEMUR_LENGTH_MM + TIBIA_LENGTH_MM
 c_min = abs(FEMUR_LENGTH_MM - TIBIA_LENGTH_MM)
 
 
-_FOOT_NEUTRAL_MAG = Vec3(90.0, 90.0, -30.0)
-_LEG_BASE_MAG = Vec3(34.0, 43.5, 0.0)
+_FOOT_NEUTRAL_MAG = Vec3(150.0, 150.0, 0.0)
+_LEG_BASE_MAG = Vec3(37.0, 51.5, 0.0)
 _QUADRANT_SIGN = (
     Vec3(+1, +1, +1),  # Front Left
     Vec3(+1, -1, +1),  # Front Right
@@ -88,6 +88,4 @@ class Offset:
     neutral_foot_pos_lf: Tuple[Vec3, ...] = tuple(s * _FOOT_NEUTRAL_MAG for s in _QUADRANT_SIGN)
 
     # Neutral foot position, body frame
-    neutral_foot_pos_bf: Tuple[Vec3, ...] = tuple(
-        b + n for b, n in zip(leg_base_pos_bf, neutral_foot_pos_lf)
-    )
+    neutral_foot_pos_bf: Tuple[Vec3, ...] = tuple(b + n for b, n in zip(leg_base_pos_bf, neutral_foot_pos_lf))

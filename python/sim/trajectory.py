@@ -16,12 +16,9 @@ from movement.leg.leg_controller import LegController
 from movement.motion.mpc import MPC, MPCConfig
 from movement.motion.core import Core
 from movement.motion.imu import Imu
-from sim.util.build_sim_xml import build_sim_xml, subtree_inertia
+from sim.util import build_sim_xml, subtree_inertia, map_input_to_command, make_hold_base, Logger
 import sim.config as cfg
-from sim.util.input_map import map_input_to_command
-from input.input import InputController
-from input.visualizer import InputVisualizer, StateVisualizer
-from sim.util.log import Logger
+from input import InputController, InputVisualizer, StateVisualizer
 
 build_sim_xml(cfg.SRC, cfg.DST, cfg.START_HEIGHT + 0.1)
 
@@ -33,7 +30,7 @@ model.opt.gravity[:] = 0.0
 data = mujoco.MjData(model)
 mujoco.mj_forward(model, data)
 
-body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base")
+body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
 
 mpc_cfg = MPCConfig(
     mass=float(model.body_subtreemass[body_id]),   # whole robot, not just the trunk
@@ -48,25 +45,18 @@ mpc_cfg = MPCConfig(
     R_weight=1e-2, # larger = smoother forces, less chatter
 )
 mpc = MPC(mpc_cfg)
-lc = LegController(model, data)
-imu = Imu(model, data, "base")
+lc = LegController(model, data, mass_kg=float(model.body_subtreemass[body_id]))
+imu = Imu(model, data, "base_link")
 
 # z_des is latched from the measured standing height once the robot has settled
-core = Core(mpc, lc, z_des_m=0.03, solve_period_s=0.02, gain_mm_per_n=cfg.MPC_GAIN, ramp_s=0.1)
+core = Core(mpc, lc, z_des_m=0.03, solve_period_s=0.02, ramp_s=0.1)
 
 # start the estimator at the known spawn pose (the estimate lives in this world frame from here on)
 _jnt = model.body_jntadr[body_id]
 _qadr = model.jnt_qposadr[_jnt]
-_dofadr = model.jnt_dofadr[_jnt]
 core.reset(data.qpos[_qadr:_qadr + 3].copy(), np.zeros(3), imu.read())
 
-# Spawn pose of the free joint (pos + quat), used to hold the base in place.
-HOLD_QPOS = data.qpos[_qadr:_qadr + 7].copy()
-
-def hold_base():
-    """Pin the base at its spawn pose and zero its velocity."""
-    data.qpos[_qadr:_qadr + 7] = HOLD_QPOS
-    data.qvel[_dofadr:_dofadr + 6] = 0.0
+hold_base = make_hold_base(model, data)
 
 input_controller = InputController()
 # input_visualizer = InputVisualizer()
@@ -91,7 +81,7 @@ def sim():
 
             input_controller.update(dt)
             imu.update(dt)
-            # s = core.estimate(dt, imu.read())   # keep: leg ctx (Raibert) uses the estimated velocity
+            # s = core.estimate(dt, imu.read())
             s = core.estimate(dt, NoAccel(imu.read()))
 
             input = input_controller.get_input()
@@ -116,18 +106,11 @@ def sim():
                     logger(core, data.time)
 
             state_visualizer.update(
-                gait=lc.gait.name,
-                vel_cmd=core.v_cmd_mps * 1e3,
-                vel_est=core.estimator.state.linear_vel[0] * 1e3,
-                leg_duty=lc.gait.duty,
-                ctx_plan_vx=lc.ctx.plan_vx,
-                ctx_plan_vy=lc.ctx.plan_vy,
-                ctx_vx=lc.ctx.vx,
-                ctx_vy=lc.ctx.vy,
-                FL_target_y=lc.legs[0].foot_state.target.y,
-                lc_vy_f=lc._vy_f,
-                state_lin_vel_x=core.state.linear_vel[0],
-                state_lin_vel_y=core.state.linear_vel[1]
+                gait=lc.current_gait.name,
+                leg_duty=lc.current_gait.duty,
+                vel_cmd_x=core.v_cmd_mps * 1e3,
+                vel_est_x=core.estimator.state.linear_vel[0] * 1e3,
+                leg0_pos=lc.legs[0].get_current_leg_pos()
             )
 
             lc.update(dt, core.estimator.state)

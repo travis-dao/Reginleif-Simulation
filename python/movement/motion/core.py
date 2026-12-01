@@ -7,7 +7,7 @@ from movement.leg.leg_config import Vec3
 from movement.leg.leg_controller import LegController
 from movement.motion.gait import Gait, GAITS
 from movement.motion.mpc import MPC, MPCProblem, MPCResult, State, NX, NUM_LEGS
-from movement.motion.util import foot_forces_to_positions, rotation_matrix_yaw, world_vector_to_leg_frame
+from movement.motion.util import rotation_matrix_yaw
 from movement.motion.state_estimator import StateEstimator, EstimatorConfig, ImuData
 
 MM = 1e-3
@@ -27,8 +27,6 @@ class Core:
         yaw_des: Optional[float] = None,
         gait: Gait = GAITS["walk"],
         solve_period_s: float = 0.03,
-        gain_mm_per_n: float = 1.0,
-        max_corr_mm: float = 30.0,
         ramp_s: float = 1.0,
         gravity_z_mps2: float = -9.81,
     ):
@@ -37,8 +35,6 @@ class Core:
         self.z_des = z_des_m
         self.yaw_des = yaw_des
         self.period = solve_period_s
-        self.gain = gain_mm_per_n
-        self.max_corr = max_corr_mm
         self.ramp_s = ramp_s            # gain fades 0 -> full after engage
         self._t_engaged = 0.0
 
@@ -67,6 +63,9 @@ class Core:
         self.state: State = self.estimator.state
 
         self._v_prev = 0.0
+
+        self._f_world = np.zeros((NUM_LEGS, 3))
+        self.lc.mass_kg = mpc.cfg.mass
 
     # ------------------------------------------------------------------
     def set_gait(self, gait: Gait) -> None:
@@ -131,10 +130,10 @@ class Core:
 
         res = self.mpc.solve(MPCProblem(x0=s0, x_ref=x_ref, foot_rel_pos=feet, contact=contact))
         self.last_result = res
-        if res.success:  # on failure keep the last good offsets
-            # Convert forces to foot position corrections
-            self._offsets = self._to_offsets(res.u0.foot_ground_force, contact[0], s0.yaw)
-        self.lc.apply_mpc_corrections(self._offsets)
+        if res.success:                       # on failure keep the last good forces
+            self._f_world = res.u0.foot_ground_force.copy()
+        ramp = min(1.0, self._t_engaged / self.ramp_s) if self.ramp_s > 0 else 1.0
+        self.lc.set_mpc_forces(self._f_world, ramp)
         return res
 
     # ------------------------------------------------------------------
@@ -190,26 +189,6 @@ class Core:
                 r[i] = world[i] - com
             out.append(r)
         return out
-
-    def _to_offsets(self, forces: np.ndarray, contact0, yaw: float) -> List[Vec3]:
-        """MPC forces -> leg-frame foot offsets (mm).
-        The kinematic standing pose already carries the static load, so only the
-        deviation from an even weight share is turned into an offset."""
-        cfg = self.mpc.cfg
-        n_st = max(sum(contact0), 1)
-        share = cfg.mass * 9.81 / n_st
-        fw = []
-        for i in range(NUM_LEGS):
-            if contact0[i]:
-                f = forces[i].copy()
-                f[2] -= share
-            else:
-                f = np.zeros(3)
-            fw.append(Vec3(float(f[0]), float(f[1]), float(f[2])))
-        ramp = min(1.0, self._t_engaged / self.ramp_s) if self.ramp_s > 0 else 1.0
-        corr_w = foot_forces_to_positions(fw, self.gain * ramp, self.max_corr)
-
-        return [world_vector_to_leg_frame(c, yaw) for c in corr_w]
 
     def _foot_positions_world(self, s0: State) -> np.ndarray:
         """Return FL, FR, BR, BL foot positions in world coordinates (m)."""

@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from typing import TYPE_CHECKING
+from dataclasses import fields, is_dataclass
 
 if TYPE_CHECKING:
     from input.input import Input
@@ -74,13 +75,26 @@ class InputVisualizer(PygameWindow):
 
 
 class StateVisualizer(PygameWindow):
-    """Second window: a text readout of whatever you pass to update()."""
+    """Text readout that expands dataclasses into their attributes."""
 
     def __init__(self):
         super().__init__("state", send_hz=20.0)
 
     def update(self, **values):
-        self.send(**values)
+        flattened = {}
+
+        def flatten(name, value):
+            if is_dataclass(value) and not isinstance(value, type):
+                for field in fields(value):
+                    attr_name = f"{name}.{field.name}" if name else field.name
+                    flatten(attr_name, getattr(value, field.name))
+            else:
+                flattened[name] = value
+
+        for name, value in values.items():
+            flatten(name, value)
+
+        self.send(**flattened)
 
 
 # ---------------------------------------------------------------------------
