@@ -1,0 +1,166 @@
+<mujoco model="spider">
+  <compiler angle="radian"/>
+
+  <option tolerance="1e-10" iterations="50"/>
+
+  <default>
+    <joint damping="0.01"/>
+    <geom friction="0.7 0.1 0.1"/>
+    <default class="visual">
+      <geom contype="0" conaffinity="0" group="2"/>
+    </default>
+  </default>
+
+  <custom>
+    <numeric name="fl_hip_yaw_velocity_limit" size="1" data="45"/>
+    <numeric name="fl_hip_pitch_velocity_limit" size="1" data="45"/>
+    <numeric name="fl_knee_velocity_limit" size="1" data="45"/>
+    <numeric name="fr_hip_yaw_velocity_limit" size="1" data="45"/>
+    <numeric name="fr_hip_pitch_velocity_limit" size="1" data="45"/>
+    <numeric name="fr_knee_velocity_limit" size="1" data="45"/>
+    <numeric name="rl_hip_yaw_velocity_limit" size="1" data="45"/>
+    <numeric name="rl_hip_pitch_velocity_limit" size="1" data="45"/>
+    <numeric name="rl_knee_velocity_limit" size="1" data="45"/>
+    <numeric name="rr_hip_yaw_velocity_limit" size="1" data="45"/>
+    <numeric name="rr_hip_pitch_velocity_limit" size="1" data="45"/>
+    <numeric name="rr_knee_velocity_limit" size="1" data="45"/>
+  </custom>
+
+  <asset>
+    <mesh name="torso_mesh" file="torso_mesh.stl"/>
+  </asset>
+
+  <worldbody>
+    <body name="torso_link" pos="0 0 0.206309">
+      <joint name="torso_link_freejoint" type="free" damping="0"/>
+      <geom name="torso_link_mesh" type="mesh" density="633.467" rgba="0.294 0.447 0.686 1" mesh="torso_mesh"/>
+      <site name="imu" pos="0 0 0" group="5"/>
+      <body name="fl_yaw_motor_link" pos="0.0711878 0.0661878 0">
+        <geom name="fl_yaw_motor_link_motor" size="0.0288122 0.0194149" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+        <geom name="fl_yaw_motor_link_detail" class="visual" size="0.0230497 0.0213564" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+        <body name="fl_yaw_link">
+          <joint name="fl_hip_yaw" pos="0 0 0" axis="0 0 -1" limited="true" range="-0.8 0.8" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+          <geom name="fl_yaw_link_link" size="0.0135904 0.0136878" pos="0 0.0375 0" quat="0.707107 0.707107 0 0" type="cylinder" density="10193.6" rgba="0.294 0.447 0.686 1"/>
+          <geom name="fl_yaw_link_motor" size="0.0288122 0.0194149" pos="0 0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+          <geom name="fl_yaw_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+          <body name="fl_upper_leg_link" pos="0 0.075 0">
+            <joint name="fl_hip_pitch" pos="0 0 0" axis="-1 0 0" limited="true" range="-1 1.2" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+            <geom name="fl_upper_leg_link_link" size="0.0135904 0.0361878" pos="0 0.06 0" quat="0.707107 0.707107 0 0" type="cylinder" density="3276.62" rgba="0.294 0.447 0.686 1"/>
+            <geom name="fl_upper_leg_link_motor" size="0.0288122 0.0194149" pos="0 0.12 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+            <geom name="fl_upper_leg_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 0.12 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+            <body name="fl_lower_leg_link" pos="0 0.12 0">
+              <joint name="fl_knee" pos="0 0 0" axis="-1 0 0" limited="true" range="-1.2 1.2" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+              <geom name="fl_lower_leg_link_link" size="0.0108723 0.08" pos="0 0 -0.08" type="cylinder" density="2020.11" rgba="0.294 0.447 0.686 1"/>
+              <geom name="fl_lower_leg_link_sphere" size="0.0163085" pos="0 0 -0.16" density="644.163" rgba="0.18 0.275 0.427 1"/>
+              <site name="fl_foot" pos="0 0 -0.16" group="5"/>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="fr_yaw_motor_link" pos="0.0711878 -0.0661878 0">
+        <geom name="fr_yaw_motor_link_motor" size="0.0288122 0.0194149" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+        <geom name="fr_yaw_motor_link_detail" class="visual" size="0.0230497 0.0213564" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+        <body name="fr_yaw_link">
+          <joint name="fr_hip_yaw" pos="0 0 0" axis="0 0 -1" limited="true" range="-0.8 0.8" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+          <geom name="fr_yaw_link_link" size="0.0135904 0.0136878" pos="0 -0.0375 0" quat="0.707107 0.707107 0 0" type="cylinder" density="10193.6" rgba="0.294 0.447 0.686 1"/>
+          <geom name="fr_yaw_link_motor" size="0.0288122 0.0194149" pos="0 -0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+          <geom name="fr_yaw_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 -0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+          <body name="fr_upper_leg_link" pos="0 -0.075 0">
+            <joint name="fr_hip_pitch" pos="0 0 0" axis="-1 0 0" limited="true" range="-1 1.2" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+            <geom name="fr_upper_leg_link_link" size="0.0135904 0.0361878" pos="0 -0.06 0" quat="0.707107 0.707107 0 0" type="cylinder" density="3276.62" rgba="0.294 0.447 0.686 1"/>
+            <geom name="fr_upper_leg_link_motor" size="0.0288122 0.0194149" pos="0 -0.12 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+            <geom name="fr_upper_leg_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 -0.12 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+            <body name="fr_lower_leg_link" pos="0 -0.12 0">
+              <joint name="fr_knee" pos="0 0 0" axis="-1 0 0" limited="true" range="-1.2 1.2" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+              <geom name="fr_lower_leg_link_link" size="0.0108723 0.08" pos="0 0 -0.08" type="cylinder" density="2020.11" rgba="0.294 0.447 0.686 1"/>
+              <geom name="fr_lower_leg_link_sphere" size="0.0163085" pos="0 0 -0.16" density="644.163" rgba="0.18 0.275 0.427 1"/>
+              <site name="fr_foot" pos="0 0 -0.16" group="5"/>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="rl_yaw_motor_link" pos="-0.0711878 0.0661878 0">
+        <geom name="rl_yaw_motor_link_motor" size="0.0288122 0.0194149" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+        <geom name="rl_yaw_motor_link_detail" class="visual" size="0.0230497 0.0213564" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+        <body name="rl_yaw_link">
+          <joint name="rl_hip_yaw" pos="0 0 0" axis="0 0 -1" limited="true" range="-0.8 0.8" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+          <geom name="rl_yaw_link_link" size="0.0135904 0.0136878" pos="0 0.0375 0" quat="0.707107 0.707107 0 0" type="cylinder" density="10193.6" rgba="0.294 0.447 0.686 1"/>
+          <geom name="rl_yaw_link_motor" size="0.0288122 0.0194149" pos="0 0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+          <geom name="rl_yaw_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+          <body name="rl_upper_leg_link" pos="0 0.075 0">
+            <joint name="rl_hip_pitch" pos="0 0 0" axis="-1 0 0" limited="true" range="-1 1.2" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+            <geom name="rl_upper_leg_link_link" size="0.0135904 0.0361878" pos="0 0.06 0" quat="0.707107 0.707107 0 0" type="cylinder" density="3276.62" rgba="0.294 0.447 0.686 1"/>
+            <geom name="rl_upper_leg_link_motor" size="0.0288122 0.0194149" pos="0 0.12 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+            <geom name="rl_upper_leg_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 0.12 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+            <body name="rl_lower_leg_link" pos="0 0.12 0">
+              <joint name="rl_knee" pos="0 0 0" axis="-1 0 0" limited="true" range="-1.2 1.2" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+              <geom name="rl_lower_leg_link_link" size="0.0108723 0.08" pos="0 0 -0.08" type="cylinder" density="2020.11" rgba="0.294 0.447 0.686 1"/>
+              <geom name="rl_lower_leg_link_sphere" size="0.0163085" pos="0 0 -0.16" density="644.163" rgba="0.18 0.275 0.427 1"/>
+              <site name="rl_foot" pos="0 0 -0.16" group="5"/>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="rr_yaw_motor_link" pos="-0.0711878 -0.0661878 0">
+        <geom name="rr_yaw_motor_link_motor" size="0.0288122 0.0194149" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+        <geom name="rr_yaw_motor_link_detail" class="visual" size="0.0230497 0.0213564" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+        <body name="rr_yaw_link">
+          <joint name="rr_hip_yaw" pos="0 0 0" axis="0 0 -1" limited="true" range="-0.8 0.8" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+          <geom name="rr_yaw_link_link" size="0.0135904 0.0136878" pos="0 -0.0375 0" quat="0.707107 0.707107 0 0" type="cylinder" density="10193.6" rgba="0.294 0.447 0.686 1"/>
+          <geom name="rr_yaw_link_motor" size="0.0288122 0.0194149" pos="0 -0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+          <geom name="rr_yaw_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 -0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+          <body name="rr_upper_leg_link" pos="0 -0.075 0">
+            <joint name="rr_hip_pitch" pos="0 0 0" axis="-1 0 0" limited="true" range="-1 1.2" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+            <geom name="rr_upper_leg_link_link" size="0.0135904 0.0361878" pos="0 -0.06 0" quat="0.707107 0.707107 0 0" type="cylinder" density="3276.62" rgba="0.294 0.447 0.686 1"/>
+            <geom name="rr_upper_leg_link_motor" size="0.0288122 0.0194149" pos="0 -0.12 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0.161 0.243 0.376 1"/>
+            <geom name="rr_upper_leg_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 -0.12 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0.067 0.102 0.161 1"/>
+            <body name="rr_lower_leg_link" pos="0 -0.12 0">
+              <joint name="rr_knee" pos="0 0 0" axis="-1 0 0" limited="true" range="-1.2 1.2" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.002" frictionloss="0.02"/>
+              <geom name="rr_lower_leg_link_link" size="0.0108723 0.08" pos="0 0 -0.08" type="cylinder" density="2020.11" rgba="0.294 0.447 0.686 1"/>
+              <geom name="rr_lower_leg_link_sphere" size="0.0163085" pos="0 0 -0.16" density="644.163" rgba="0.18 0.275 0.427 1"/>
+              <site name="rr_foot" pos="0 0 -0.16" group="5"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude name="torso_link__fl_yaw_motor_link" body1="torso_link" body2="fl_yaw_motor_link"/>
+    <exclude name="torso_link__fl_yaw_link" body1="torso_link" body2="fl_yaw_link"/>
+    <exclude name="torso_link__fr_yaw_motor_link" body1="torso_link" body2="fr_yaw_motor_link"/>
+    <exclude name="torso_link__fr_yaw_link" body1="torso_link" body2="fr_yaw_link"/>
+    <exclude name="torso_link__rl_yaw_motor_link" body1="torso_link" body2="rl_yaw_motor_link"/>
+    <exclude name="torso_link__rl_yaw_link" body1="torso_link" body2="rl_yaw_link"/>
+    <exclude name="torso_link__rr_yaw_motor_link" body1="torso_link" body2="rr_yaw_motor_link"/>
+    <exclude name="torso_link__rr_yaw_link" body1="torso_link" body2="rr_yaw_link"/>
+    <exclude name="fl_yaw_motor_link__fl_yaw_link" body1="fl_yaw_motor_link" body2="fl_yaw_link"/>
+    <exclude name="fl_yaw_motor_link__fl_upper_leg_link" body1="fl_yaw_motor_link" body2="fl_upper_leg_link"/>
+    <exclude name="fl_yaw_link__fl_upper_leg_link" body1="fl_yaw_link" body2="fl_upper_leg_link"/>
+    <exclude name="fl_yaw_link__fl_lower_leg_link" body1="fl_yaw_link" body2="fl_lower_leg_link"/>
+    <exclude name="fl_upper_leg_link__fl_lower_leg_link" body1="fl_upper_leg_link" body2="fl_lower_leg_link"/>
+    <exclude name="fr_yaw_motor_link__fr_yaw_link" body1="fr_yaw_motor_link" body2="fr_yaw_link"/>
+    <exclude name="fr_yaw_motor_link__fr_upper_leg_link" body1="fr_yaw_motor_link" body2="fr_upper_leg_link"/>
+    <exclude name="fr_yaw_link__fr_upper_leg_link" body1="fr_yaw_link" body2="fr_upper_leg_link"/>
+    <exclude name="fr_yaw_link__fr_lower_leg_link" body1="fr_yaw_link" body2="fr_lower_leg_link"/>
+    <exclude name="fr_upper_leg_link__fr_lower_leg_link" body1="fr_upper_leg_link" body2="fr_lower_leg_link"/>
+    <exclude name="rl_yaw_motor_link__rl_yaw_link" body1="rl_yaw_motor_link" body2="rl_yaw_link"/>
+    <exclude name="rl_yaw_motor_link__rl_upper_leg_link" body1="rl_yaw_motor_link" body2="rl_upper_leg_link"/>
+    <exclude name="rl_yaw_link__rl_upper_leg_link" body1="rl_yaw_link" body2="rl_upper_leg_link"/>
+    <exclude name="rl_yaw_link__rl_lower_leg_link" body1="rl_yaw_link" body2="rl_lower_leg_link"/>
+    <exclude name="rl_upper_leg_link__rl_lower_leg_link" body1="rl_upper_leg_link" body2="rl_lower_leg_link"/>
+    <exclude name="rr_yaw_motor_link__rr_yaw_link" body1="rr_yaw_motor_link" body2="rr_yaw_link"/>
+    <exclude name="rr_yaw_motor_link__rr_upper_leg_link" body1="rr_yaw_motor_link" body2="rr_upper_leg_link"/>
+    <exclude name="rr_yaw_link__rr_upper_leg_link" body1="rr_yaw_link" body2="rr_upper_leg_link"/>
+    <exclude name="rr_yaw_link__rr_lower_leg_link" body1="rr_yaw_link" body2="rr_lower_leg_link"/>
+    <exclude name="rr_upper_leg_link__rr_lower_leg_link" body1="rr_upper_leg_link" body2="rr_lower_leg_link"/>
+  </contact>
+
+  <sensor>
+    <gyro site="imu" name="imu_ang_vel"/>
+    <velocimeter site="imu" name="imu_lin_vel"/>
+    <accelerometer site="imu" name="imu_lin_acc"/>
+    <subtreeangmom body="torso_link" name="root_angmom"/>
+  </sensor>
+</mujoco>

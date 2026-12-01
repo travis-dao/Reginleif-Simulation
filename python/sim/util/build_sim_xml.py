@@ -1,118 +1,94 @@
 import xml.etree.ElementTree as ET
-import math
-import json
 import numpy as np
 
-with open('models/body/json/joint_ref_angles.json', 'r') as file:
-    REF_ANGLES_DEG = json.load(file)
+# Target joint names (and their initial angles, in radians).
+INITIAL_JOINT_ANGLES = {
+    "leg2_coxa":  2.3562,
+    "leg2_femur": 2.7066,
+    "leg2_tibia": 0.9200,
 
-def build_sim_xml(src: str, dst: str, start_height: float, kp: float, force: float):
+    "leg1_coxa":  0.7854,
+    "leg1_femur": 2.7066,
+    "leg1_tibia": 0.9200,
+
+    "leg3_coxa":  0.7854,
+    "leg3_femur": 0.4349,
+    "leg3_tibia": 2.2216,
+
+    "leg0_coxa":  2.3562,
+    "leg0_femur": 0.4349,
+    "leg0_tibia": 2.2216,
+}
+
+# draft -> my mappings
+LEG_MAP = {
+    "fl": "leg0",  # front left
+    "fr": "leg1",  # front right
+    "rr": "leg2",  # back right
+    "rl": "leg3",  # back left
+}
+JOINT_MAP = {
+    "hip_yaw":   "coxa",
+    "hip_pitch": "femur",
+    "knee":      "tibia",
+}
+
+
+def new_joint_name(old: str) -> str:
+    leg, joint = old.split("_", 1)
+    return f"{LEG_MAP[leg]}_{JOINT_MAP[joint]}"
+
+
+def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float | None = None):
+    """Rename spider joints, add floor/light, replace/add torque motors (ctrlrange taken from each
+    joint's actuatorfrcrange in the source)."""
     tree = ET.parse(src)
     root = tree.getroot()
-
-    # Ensure joint reference angles use radians in the generated MJCF.
-    compiler = root.find("compiler")
-    if compiler is None:
-        compiler = ET.Element("compiler")
-        root.insert(0, compiler)
-    compiler.set("angle", "radian")
-
-    ET.SubElement(root, "option", timestep="0.002")
-
     wb = root.find("worldbody")
 
-    # Free body: identity orientation, so yaw == 0 means +X.
-    base = ET.Element("body", name="base", pos=f"0 0 {start_height}")
-    ET.SubElement(base, "freejoint", name="root")
+    if start_height is not None:
+        wb.find("body[@name='torso_link']").set("pos", f"0 0 {start_height}")
 
-    # Rotate the robot +90 degrees about Z.
-    rot = ET.SubElement(base, "body", name="base_rot", pos=f"0 0 0", quat="0.707107 0 0 0.707107")
-
-    for child in list(wb):
-        wb.remove(child)
-        rot.append(child)
-    wb.append(base)
-
-    # Set reference angles and joint damping.
-    found_joints = set()
-
-    for j in base.iter("joint"):
-        name = j.get("name")
-
-        if name == "root":
+    # Rename the 12 actuated joints (skip the free joint).
+    renamed = []
+    force_ranges = {}  # new joint name -> actuatorfrcrange string from spider.xml
+    for j in wb.iter("joint"):
+        old = j.get("name")
+        if j.get("type") == "free":
             continue
+        new = new_joint_name(old)
+        j.set("name", new)
+        j.set("damping", str(damping))
+        renamed.append(new)
+        frc = j.get("actuatorfrcrange")
+        if frc is None:
+            raise ValueError(f"Joint {old} has no actuatorfrcrange in {src}")
+        force_ranges[new] = frc
 
-        if name in REF_ANGLES_DEG:
-            angle_deg = REF_ANGLES_DEG[name]
-            angle_rad = math.radians(angle_deg)
-            j.set("ref", str(angle_rad))
-            found_joints.add(name)
+    missing = set(INITIAL_JOINT_ANGLES) - set(renamed)
+    extra = set(renamed) - set(INITIAL_JOINT_ANGLES)
+    if missing or extra:
+        raise ValueError(f"Joint mismatch. missing={sorted(missing)} extra={sorted(extra)}")
 
-            # print(f"{name}: ref = {angle_deg} deg ({angle_rad:.6f} rad)")
+    # Floor and light
+    ET.SubElement(wb, "geom", name="floor", type="plane", size="10 10 0.1", pos="0 0 0", rgba="0.8 0.8 0.8 1", contype="1", conaffinity="1")
+    ET.SubElement(wb, "light", name="top_light", pos="0 0 5", dir="0 0 -1", diffuse="0.6 0.6 0.6")
 
-        j.set("damping", "0.5")
-
-    missing_joints = set(REF_ANGLES_DEG) - found_joints
-    if missing_joints:
-        raise ValueError(f"Could not find configured joints in {src}: {sorted(missing_joints)}")
-
-    # Collisions: disable all mesh geoms except ankles.
-    for g in base.iter("geom"):
-        g.set("contype", "0")
-        g.set("conaffinity", "0")
-
-        if "ankle" in g.get("mesh", ""):
-            g.set("contype", "1")
-            g.set("conaffinity", "1")
-            g.set("friction", "0.7 0.005 0.0001")
-
-    asset = root.find("asset")
-    ET.SubElement(
-        asset,
-        "texture",
-        name="grid",
-        type="2d",
-        builtin="checker",
-        rgb1="1 1 1",
-        rgb2="0.9 0.9 0.9",
-        width="300",
-        height="300",
-    )
-    ET.SubElement(
-        asset,
-        "material",
-        name="floor_mat",
-        texture="grid",
-        texrepeat="5 5",
-        reflectance="0.1",
-    )
-
-    ET.SubElement(
-        wb,
-        "geom",
-        name="floor",
-        type="plane",
-        size="2 2 0.1",
-        contype="1",
-        conaffinity="1",
-        material="floor_mat",
-    )
-
-    # Position actuators.
+    # Torque (motor) actuators, one per joint, in the order of INITIAL_JOINT_ANGLES.
+    old_act = root.find("actuator")
+    if old_act is not None:
+        root.remove(old_act)
     act = ET.SubElement(root, "actuator")
-    for j in base.iter("joint"):
-        name = j.get("name")
-        if name == "root":
-            continue
+    for name in INITIAL_JOINT_ANGLES:
+        ET.SubElement(act, "motor", name=name + "_act", joint=name, gear="1", ctrllimited="true", ctrlrange=force_ranges[name])
 
-        ET.SubElement(
-            act,
-            "position",
-            name=name + "_act",
-            joint=name,
-            kp=str(kp),
-            forcerange=f"-{force} {force}",
-        )
+    # Update the velocity-limit numerics to the new joint names.
+    custom = root.find("custom")
+    if custom is not None:
+        for n in custom.findall("numeric"):
+            old_name = n.get("name")
+            if old_name.endswith("_velocity_limit"):
+                n.set("name", new_joint_name(old_name[: -len("_velocity_limit")]) + "_velocity_limit")
 
     ET.indent(tree, space="  ")
     tree.write(dst, encoding="utf-8", xml_declaration=True)

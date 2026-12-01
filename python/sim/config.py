@@ -1,8 +1,5 @@
-SRC = "models/body/xml/reginleif.xml"
-DST = "models/body/xml/reginleif_sim.xml"
-
-KP = 30.0
-FORCE = 9.4
+SRC = "models/spider/spider.xml"
+DST = "models/spider/reginleif.xml"
 
 START_HEIGHT = 0.5 # drop height
 STAND_HEIGHT = 0.07 # measure

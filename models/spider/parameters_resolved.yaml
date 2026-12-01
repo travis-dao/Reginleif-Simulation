@@ -1,0 +1,84 @@
+L_motor_L: 0.038829805644702925
+L_motor_armature: 0.0015156519564439464
+L_motor_aspect: 0.6738441465797065
+L_motor_damping: 0.002
+L_motor_effort: 6.0
+L_motor_friction: 0.02
+L_motor_gear: 9.0
+L_motor_mass: 0.21528717402426237
+L_motor_power: 67.5
+L_motor_r: 0.02881215622469601
+L_motor_rho: 2125.942654782195
+L_motor_velocity: 45.0
+coxa_length: 0.075
+coxa_offset: 0.02
+foot_color: 0.180 0.275 0.427 1.0
+foot_sphere_r: 0.016308518370775228
+foot_sphere_scale: 1.5
+hip_pitch_mot: L
+hip_pitch_motor_L: 0.038829805644702925
+hip_pitch_motor_armature: 0.0015156519564439464
+hip_pitch_motor_damping: 0.002
+hip_pitch_motor_effort: 6.0
+hip_pitch_motor_friction: 0.02
+hip_pitch_motor_r: 0.02881215622469601
+hip_pitch_motor_rho: 2125.942654782195
+hip_pitch_motor_velocity: 45.0
+hip_pitch_range:
+- -1.0
+- 1.2
+hip_x: 0.07118784377530397
+hip_y: 0.066187843775304
+hip_yaw_mot: L
+hip_yaw_motor_L: 0.038829805644702925
+hip_yaw_motor_armature: 0.0015156519564439464
+hip_yaw_motor_damping: 0.002
+hip_yaw_motor_effort: 6.0
+hip_yaw_motor_friction: 0.02
+hip_yaw_motor_r: 0.02881215622469601
+hip_yaw_motor_rho: 2125.942654782195
+hip_yaw_motor_velocity: 45.0
+hip_yaw_range:
+- -0.8
+- 0.8
+knee_mot: L
+knee_motor_L: 0.038829805644702925
+knee_motor_armature: 0.0015156519564439464
+knee_motor_damping: 0.002
+knee_motor_effort: 6.0
+knee_motor_friction: 0.02
+knee_motor_r: 0.02881215622469601
+knee_motor_rho: 2125.942654782195
+knee_motor_velocity: 45.0
+knee_range:
+- -1.2
+- 1.2
+link_color: 0.294 0.447 0.686 1.0
+link_motor_penetration: 0.005
+link_render_radius_scale: 0.7
+lower_leg_link_length: 0.16
+lower_leg_link_render_r: 0.010872345580516819
+lower_leg_render_scale: 0.8
+mass_composition_reference: quadruped
+mot_detail_color: 0.067 0.102 0.161 1.0
+motor_color: 0.161 0.243 0.376 1.0
+motor_rho: 2700.0
+shank_rho: 644.16281
+size_metric_expr: ${upper_leg_link_length + lower_leg_link_length}
+structure_overlap_allowed:
+- hip_yaw
+- fl_yaw_link_link
+- fr_yaw_link_link
+- rl_yaw_link_link
+- rr_yaw_link_link
+thigh_rho: 345.03575
+torso_chamfer: 0.35
+torso_color: 0.294 0.447 0.686 1.0
+torso_lx: 0.24
+torso_ly: 0.16
+torso_lz: 0.06
+torso_mesh_cover: 1.0
+torso_mesh_standoff: 0.005
+torso_rho: 633.4668305895428
+upper_leg_link_length: 0.12
+upper_leg_link_render_r: 0.013590431975646022
