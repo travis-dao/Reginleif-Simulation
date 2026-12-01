@@ -19,5 +19,7 @@ REST_S = 2.0              # stand still
 LEG_NAMES = ("leg0", "leg1", "leg2", "leg3")
 JOINTS = ("coxa", "femur", "tibia")
 
+BASE_BODY_NAME = "base_link"
+
 FOOT_BODIES = ("l0t", "l1t", "l2t", "l3t")
 GROUND_GEOM = "floor"

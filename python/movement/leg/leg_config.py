@@ -56,14 +56,14 @@ class Theta3:
 # --------------------------- leg geometry ---------------------------
 FEMUR_LENGTH_MM = 121.0
 TIBIA_LENGTH_MM = 195.0
-BODY_COXA_X_MM = 20.0
+BODY_COXA_X_MM = 75.0
 
 c_max = FEMUR_LENGTH_MM + TIBIA_LENGTH_MM
 c_min = abs(FEMUR_LENGTH_MM - TIBIA_LENGTH_MM)
 
 
-_FOOT_NEUTRAL_MAG = Vec3(150.0, 150.0, 0.0)
-_LEG_BASE_MAG = Vec3(37.0, 51.5, 0.0)
+_FOOT_NEUTRAL_MAG = Vec3(91.49210738, 158.46897847, -50.0714064)
+_LEG_BASE_MAG = Vec3(46.0, 37.0, 0.0)
 _QUADRANT_SIGN = (
     Vec3(+1, +1, +1),  # Front Left
     Vec3(+1, -1, +1),  # Front Right
