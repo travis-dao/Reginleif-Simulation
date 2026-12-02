@@ -11,7 +11,7 @@ L_motor_r: 0.02881215622469601
 L_motor_rho: 2125.942654782195
 L_motor_velocity: 45.0
 coxa_length: 0.075
-coxa_offset: 0.02
+coxa_offset: 0.0
 foot_color: 256.0 256.0 256.0 1.0
 foot_sphere_r: 0.016308518370775228
 foot_sphere_scale: 1.5

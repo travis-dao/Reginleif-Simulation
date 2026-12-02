@@ -17,8 +17,8 @@ from typing import Callable, Sequence
 import mujoco
 import numpy as np
 
-from movement.motion.mpc import State
-from movement.motion.imu import ImuData
+from .mpc import State
+from .imu import ImuData
 
 NL = 4
 NS = 6 + 3 * NL   # 18

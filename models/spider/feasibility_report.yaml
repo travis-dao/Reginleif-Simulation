@@ -119,7 +119,7 @@ actuator_in_structure:
     drives: hip_yaw
     inside_cm3: 74.7
   - geom: fr_yaw_motor_link_motor
-    inside_frac: 0.7199
+    inside_frac: 0.72
     drives: hip_yaw
     inside_cm3: 72.9
   - geom: rl_yaw_motor_link_motor

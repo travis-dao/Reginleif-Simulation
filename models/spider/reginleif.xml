@@ -35,17 +35,17 @@
         <geom name="leg0_yaw_motor_link_motor" size="0.0288122 0.0194149" type="cylinder" density="2125.94" rgba="0 0 0 1" />
         <geom name="leg0_yaw_motor_link_detail" class="visual" size="0.0230497 0.0213564" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
         <body name="leg0_yaw_link">
-          <joint name="leg0_coxa" pos="0 0 0" axis="0 0 -1" limited="true" range="0.770796 2.370796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+          <joint name="leg0_coxa" pos="0 0 0" axis="0 0 -1" limited="true" range="0.770796 2.370796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
           <geom name="leg0_yaw_link_link" size="0.0135904 0.0136878" pos="0 0.0375 0" quat="0.707107 0.707107 0 0" type="cylinder" density="10193.6" rgba="256 256 256 1" />
           <geom name="leg0_yaw_link_motor" size="0.0288122 0.0194149" pos="0 0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0 0 0 1" />
           <geom name="leg0_yaw_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
           <body name="leg0_upper_leg_link" pos="0 0.075 0">
-            <joint name="leg0_femur" pos="0 0 0" axis="-1 0 0" limited="true" range="0.570796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+            <joint name="leg0_femur" pos="0 0 0" axis="-1 0 0" limited="true" range="0.570796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
             <geom name="leg0_upper_leg_link_link" size="0.0135904 0.0366878" pos="0 0.0605 0" quat="0.707107 0.707107 0 0" type="cylinder" density="3258.9" rgba="256 256 256 1" />
             <geom name="leg0_upper_leg_link_motor" size="0.0288122 0.0194149" pos="0 0.121 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0 0 0 1" />
             <geom name="leg0_upper_leg_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 0.121 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
             <body name="leg0_lower_leg_link" pos="0 0.121 0">
-              <joint name="leg0_tibia" pos="0 0 0" axis="-1 0 0" limited="true" range="0.370796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+              <joint name="leg0_tibia" pos="0 0 0" axis="-1 0 0" limited="true" range="0.370796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
               <geom name="leg0_lower_leg_link_link" size="0.0108723 0.0975" pos="0 0 -0.0975" type="cylinder" density="2446.26" rgba="256 256 256 1" />
               <geom name="leg0_lower_leg_link_sphere" size="0.0163085" pos="0 0 -0.195" density="644.163" rgba="256 256 256 1" />
               <site name="leg0_foot" pos="0 0 -0.195" group="5" />
@@ -57,17 +57,17 @@
         <geom name="leg1_yaw_motor_link_motor" size="0.0288122 0.0194149" type="cylinder" density="2125.94" rgba="0 0 0 1" />
         <geom name="leg1_yaw_motor_link_detail" class="visual" size="0.0230497 0.0213564" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
         <body name="leg1_yaw_link">
-          <joint name="leg1_coxa" pos="0 0 0" axis="0 0 -1" limited="true" range="0.770796 2.370796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+          <joint name="leg1_coxa" pos="0 0 0" axis="0 0 -1" limited="true" range="0.770796 2.370796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
           <geom name="leg1_yaw_link_link" size="0.0135904 0.0136878" pos="0 -0.0375 0" quat="0.707107 0.707107 0 0" type="cylinder" density="10193.6" rgba="256 256 256 1" />
           <geom name="leg1_yaw_link_motor" size="0.0288122 0.0194149" pos="0 -0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0 0 0 1" />
           <geom name="leg1_yaw_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 -0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
           <body name="leg1_upper_leg_link" pos="0 -0.075 0">
-            <joint name="leg1_femur" pos="0 0 0" axis="-1 0 0" limited="true" range="0.570796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+            <joint name="leg1_femur" pos="0 0 0" axis="-1 0 0" limited="true" range="0.570796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
             <geom name="leg1_upper_leg_link_link" size="0.0135904 0.0366878" pos="0 -0.0605 0" quat="0.707107 0.707107 0 0" type="cylinder" density="3258.9" rgba="256 256 256 1" />
             <geom name="leg1_upper_leg_link_motor" size="0.0288122 0.0194149" pos="0 -0.121 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0 0 0 1" />
             <geom name="leg1_upper_leg_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 -0.121 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
             <body name="leg1_lower_leg_link" pos="0 -0.121 0">
-              <joint name="leg1_tibia" pos="0 0 0" axis="-1 0 0" limited="true" range="0.370796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+              <joint name="leg1_tibia" pos="0 0 0" axis="-1 0 0" limited="true" range="0.370796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
               <geom name="leg1_lower_leg_link_link" size="0.0108723 0.0975" pos="0 0 -0.0975" type="cylinder" density="2446.26" rgba="256 256 256 1" />
               <geom name="leg1_lower_leg_link_sphere" size="0.0163085" pos="0 0 -0.195" density="644.163" rgba="256 256 256 1" />
               <site name="leg1_foot" pos="0 0 -0.195" group="5" />
@@ -79,17 +79,17 @@
         <geom name="leg3_yaw_motor_link_motor" size="0.0288122 0.0194149" type="cylinder" density="2125.94" rgba="0 0 0 1" />
         <geom name="leg3_yaw_motor_link_detail" class="visual" size="0.0230497 0.0213564" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
         <body name="leg3_yaw_link">
-          <joint name="leg3_coxa" pos="0 0 0" axis="0 0 -1" limited="true" range="0.770796 2.370796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+          <joint name="leg3_coxa" pos="0 0 0" axis="0 0 -1" limited="true" range="0.770796 2.370796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
           <geom name="leg3_yaw_link_link" size="0.0135904 0.0136878" pos="0 0.0375 0" quat="0.707107 0.707107 0 0" type="cylinder" density="10193.6" rgba="256 256 256 1" />
           <geom name="leg3_yaw_link_motor" size="0.0288122 0.0194149" pos="0 0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0 0 0 1" />
           <geom name="leg3_yaw_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
           <body name="leg3_upper_leg_link" pos="0 0.075 0">
-            <joint name="leg3_femur" pos="0 0 0" axis="-1 0 0" limited="true" range="0.570796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+            <joint name="leg3_femur" pos="0 0 0" axis="-1 0 0" limited="true" range="0.570796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
             <geom name="leg3_upper_leg_link_link" size="0.0135904 0.0366878" pos="0 0.0605 0" quat="0.707107 0.707107 0 0" type="cylinder" density="3258.9" rgba="256 256 256 1" />
             <geom name="leg3_upper_leg_link_motor" size="0.0288122 0.0194149" pos="0 0.121 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0 0 0 1" />
             <geom name="leg3_upper_leg_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 0.121 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
             <body name="leg3_lower_leg_link" pos="0 0.121 0">
-              <joint name="leg3_tibia" pos="0 0 0" axis="-1 0 0" limited="true" range="0.370796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+              <joint name="leg3_tibia" pos="0 0 0" axis="-1 0 0" limited="true" range="0.370796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
               <geom name="leg3_lower_leg_link_link" size="0.0108723 0.0975" pos="0 0 -0.0975" type="cylinder" density="2446.26" rgba="256 256 256 1" />
               <geom name="leg3_lower_leg_link_sphere" size="0.0163085" pos="0 0 -0.195" density="644.163" rgba="256 256 256 1" />
               <site name="leg3_foot" pos="0 0 -0.195" group="5" />
@@ -101,17 +101,17 @@
         <geom name="leg2_yaw_motor_link_motor" size="0.0288122 0.0194149" type="cylinder" density="2125.94" rgba="0 0 0 1" />
         <geom name="leg2_yaw_motor_link_detail" class="visual" size="0.0230497 0.0213564" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
         <body name="leg2_yaw_link">
-          <joint name="leg2_coxa" pos="0 0 0" axis="0 0 -1" limited="true" range="0.770796 2.370796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+          <joint name="leg2_coxa" pos="0 0 0" axis="0 0 -1" limited="true" range="0.770796 2.370796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
           <geom name="leg2_yaw_link_link" size="0.0135904 0.0136878" pos="0 -0.0375 0" quat="0.707107 0.707107 0 0" type="cylinder" density="10193.6" rgba="256 256 256 1" />
           <geom name="leg2_yaw_link_motor" size="0.0288122 0.0194149" pos="0 -0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0 0 0 1" />
           <geom name="leg2_yaw_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 -0.075 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
           <body name="leg2_upper_leg_link" pos="0 -0.075 0">
-            <joint name="leg2_femur" pos="0 0 0" axis="-1 0 0" limited="true" range="0.570796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+            <joint name="leg2_femur" pos="0 0 0" axis="-1 0 0" limited="true" range="0.570796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
             <geom name="leg2_upper_leg_link_link" size="0.0135904 0.0366878" pos="0 -0.0605 0" quat="0.707107 0.707107 0 0" type="cylinder" density="3258.9" rgba="256 256 256 1" />
             <geom name="leg2_upper_leg_link_motor" size="0.0288122 0.0194149" pos="0 -0.121 0" quat="0.707107 0 0.707107 0" type="cylinder" density="2125.94" rgba="0 0 0 1" />
             <geom name="leg2_upper_leg_link_detail" class="visual" size="0.0230497 0.0213564" pos="0 -0.121 0" quat="0.707107 0 0.707107 0" type="cylinder" contype="1" conaffinity="1" group="0" density="0" rgba="0 0 0 1" />
             <body name="leg2_lower_leg_link" pos="0 -0.121 0">
-              <joint name="leg2_tibia" pos="0 0 0" axis="-1 0 0" limited="true" range="0.370796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.6" frictionloss="0.02" ref="1.570796" />
+              <joint name="leg2_tibia" pos="0 0 0" axis="-1 0 0" limited="true" range="0.370796 2.770796" actuatorfrclimited="true" actuatorfrcrange="-6 6" armature="0.00151565" damping="0.5" frictionloss="0.02" ref="1.570796" />
               <geom name="leg2_lower_leg_link_link" size="0.0108723 0.0975" pos="0 0 -0.0975" type="cylinder" density="2446.26" rgba="256 256 256 1" />
               <geom name="leg2_lower_leg_link_sphere" size="0.0163085" pos="0 0 -0.195" density="644.163" rgba="256 256 256 1" />
               <site name="leg2_foot" pos="0 0 -0.195" group="5" />
@@ -160,7 +160,7 @@
     <subtreeangmom body="base_link" name="root_angmom" />
   </sensor>
   <keyframe>
-    <key name="initial" qpos="0.000000 0.000000 0.241309 1.000000 0.000000 0.000000 0.000000 2.094395 0.436332 2.268928 1.047198 2.705260 0.872665 1.047198 0.436332 2.268928 2.094395 2.705260 0.872665" />
+    <key name="initial" qpos="0.000000 0.000000 0.241309 1.000000 0.000000 0.000000 0.000000 2.094395 0.436332 2.443461 1.047198 2.705260 0.872665 1.047198 0.436332 2.268928 2.094395 2.705260 0.872665" />
   </keyframe>
   <actuator>
     <motor name="leg2_coxa_act" joint="leg2_coxa" gear="1" ctrllimited="true" ctrlrange="-6 6" />

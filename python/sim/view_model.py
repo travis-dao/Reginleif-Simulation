@@ -11,12 +11,12 @@ from pathlib import Path
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
-from sim.util.build_sim_xml import build_sim_xml
-import sim.config as cfg
+from .util import build_sim_xml
+import config
 
-build_sim_xml(cfg.SRC, cfg.DST)
+build_sim_xml(config.SRC, config.DST)
 
-model = mujoco.MjModel.from_xml_path(cfg.DST)
+model = mujoco.MjModel.from_xml_path(config.DST)
 data = mujoco.MjData(model)
 
 base_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")

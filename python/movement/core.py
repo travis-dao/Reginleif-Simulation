@@ -3,12 +3,12 @@ from enum import Enum, auto
 
 import numpy as np
 
-from movement.leg.leg_config import Vec3
-from movement.leg.leg_controller import LegController
-from movement.motion.gait import Gait, GAITS
-from movement.motion.mpc import MPC, MPCProblem, MPCResult, State, NX, NUM_LEGS
-from movement.motion.util import rotation_matrix_yaw
-from movement.motion.state_estimator import StateEstimator, EstimatorConfig, ImuData
+from .leg_config import Vec3
+from .leg_controller import LegController
+from .gait import Gait, GAITS
+from .mpc import MPC, MPCProblem, MPCResult, State, NX, NUM_LEGS
+from .util import rotation_matrix_yaw
+from .state_estimator import StateEstimator, EstimatorConfig, ImuData
 
 MM = 1e-3
 def _v_m(v: Vec3) -> np.ndarray: return np.array([v.x, v.y, v.z]) * MM
@@ -16,9 +16,11 @@ def _wrap(a: float) -> float: return (a + np.pi) % (2 * np.pi) - np.pi
 
 class Mode(Enum):
     STAND = auto()   # scheduler settled in STAND, holding position
-    WALK = auto()    # any moving gait, or a stop still in progress
+    WALK = auto()    # walking, or a stop still in progress
 
 class Core:
+    """Forward walking only: v_cmd_mps > 0 walks straight along the held heading (yaw_des)."""
+
     def __init__(
         self,
         mpc: MPC,
@@ -33,7 +35,7 @@ class Core:
         self.mpc = mpc
         self.lc = leg_ctrl
         self.z_des = z_des_m
-        self.yaw_des = yaw_des
+        self.yaw_des = yaw_des          # None -> latched to the measured yaw on the first solve
         self.period = solve_period_s
         self.ramp_s = ramp_s            # gain fades 0 -> full after engage
         self._t_engaged = 0.0
@@ -45,13 +47,10 @@ class Core:
         self.mode = Mode.STAND
         self._hold_xy = None
 
-        self.v_cmd_mps = 0.0
-        self.yaw_rate_cmd = 0.0          # rad/s, + = left
-        self.yaw_leash_rad = 0.3         # how far yaw_des may run ahead of the measured yaw
+        self.v_cmd_mps = 0.0             # forward speed command, m/s (<= 0 means stand)
 
-        self._offsets: List[Vec3] = [Vec3(0.0, 0.0, 0.0) for _ in range(NUM_LEGS)]
-        self._t_since = 1e9
         self.last_result: Optional[MPCResult] = None
+        self._t_since = 1e9
 
         # State estimation lives in the motion subsystem: pos / linear_vel are estimated from
         # leg kinematics + the per-leg stance flags; orientation / gyro come from the IMU.
@@ -62,15 +61,13 @@ class Core:
         ))
         self.state: State = self.estimator.state
 
-        self._v_prev = 0.0
-
         self._f_world = np.zeros((NUM_LEGS, 3))
         self.lc.mass_kg = mpc.cfg.mass
 
     # ------------------------------------------------------------------
     def set_gait(self, gait: Gait) -> None:
-        """Choose the gait used while moving (walk / trot / pace / bound / pronk).
-        Takes effect at the next cycle boundary; the scheduler finishes in-flight swings first."""
+        """Choose the gait used while moving. Takes effect at the next cycle boundary;
+        the scheduler finishes in-flight swings first."""
         if gait.is_stand:
             return
         self.gait = gait
@@ -111,20 +108,17 @@ class Core:
         if self._t_since < self.period:
             return self.last_result
 
-        self._update_gait(self.v_cmd_mps, self.yaw_rate_cmd)
-
-        elapsed = self._t_since
         self._t_since = 0.0
         s0 = self.state
-        self.lc.set_body_command(self.v_cmd_mps / MM, self.yaw_rate_cmd)
+        if self.yaw_des is None:
+            self.yaw_des = s0.yaw
+        self.lc.set_body_command(self.v_cmd_mps / MM)
         self._update_mode(s0)
         self._sync_mpc_weights()
 
-        # unwrap yaw_des against the measured yaw and leash it
-        self.yaw_des = s0.yaw + float(np.clip(_wrap(self.yaw_des - s0.yaw), -self.yaw_leash_rad, self.yaw_leash_rad))
+        # unwrap the held heading against the measured yaw
+        self.yaw_des = s0.yaw + _wrap(self.yaw_des - s0.yaw)
         x_ref = self._reference(s0)
-        if self.mode is Mode.WALK:
-            self.yaw_des += self.lc.body_twist()[1] * elapsed
         contact = self.lc.contact_table(self.mpc.N, self.mpc.cfg.dt)
         feet = self._foot_rel_pos(s0, x_ref, contact)
 
@@ -139,28 +133,22 @@ class Core:
     # ------------------------------------------------------------------
     def _reference(self, s0: State) -> List[np.ndarray]:
         dt, N = self.mpc.cfg.dt, self.mpc.N
-        if self.mode is Mode.WALK:
-            v_mm, w = self.lc.body_twist()
-            v = v_mm * MM
-        else:
-            v, w = 0.0, 0.0
+        v = self.lc.body_speed() * MM if self.mode is Mode.WALK else 0.0
 
         p = s0.pos.copy()
         if self.mode is Mode.STAND and self._hold_xy is not None:
             p[:2] = self._hold_xy
 
+        heading = rotation_matrix_yaw(self.yaw_des)
         out = []
-        for k in range(N):
-            yaw_mid = self.yaw_des + w * (k + 0.5) * dt     # midpoint integration of the arc
-            yaw_end = self.yaw_des + w * (k + 1) * dt
-            p[:2] += rotation_matrix_yaw(yaw_mid)[:2, :2] @ np.array([v, 0.0]) * dt
+        for _ in range(N):
+            p[:2] += heading[:2, :2] @ np.array([v, 0.0]) * dt
             p[2] = self.z_des
 
             x = np.zeros(NX)
-            x[2] = yaw_end
+            x[2] = self.yaw_des
             x[3:6] = p
-            x[8] = w                                        # yaw rate
-            x[9:12] = rotation_matrix_yaw(yaw_end) @ np.array([v, 0.0, 0.0])
+            x[9:12] = heading @ np.array([v, 0.0, 0.0])
             x[12] = s0.g
             out.append(x)
         return out
@@ -190,19 +178,8 @@ class Core:
             out.append(r)
         return out
 
-    def _foot_positions_world(self, s0: State) -> np.ndarray:
-        """Return FL, FR, BR, BL foot positions in world coordinates (m)."""
-        R = rotation_matrix_yaw(s0.yaw)
-        feet_body = self.lc.foot_positions_body()
-
-        return np.array([
-            s0.pos + R @ _v_m(foot)
-            for foot in feet_body
-        ], dtype=float)
-
-    def _update_mode(self, s0):
-        moving = abs(self.v_cmd_mps) > 1e-3 or abs(self.yaw_rate_cmd) > 1e-3
-        if moving:
+    def _update_mode(self, s0: State) -> None:
+        if self.v_cmd_mps > 1e-3:
             self.lc.request_gait(self.gait)
             self.mode = Mode.WALK
         else:
@@ -211,9 +188,3 @@ class Core:
                 self._hold_xy = s0.pos[:2].copy()
                 self.yaw_des = s0.yaw            # latch heading too
                 self.mode = Mode.STAND
-
-    def _update_gait(self, cmd_v_mps: float, cmd_yaw_rate: float) -> None:
-        if abs(cmd_v_mps) > 1e-3:
-            self.set_gait(GAITS["walk"] if cmd_v_mps > 0.0 else GAITS["walk_b"])
-        if abs(cmd_v_mps) < 1e-3 and abs(cmd_yaw_rate) > 1e-3:
-            self.set_gait(GAITS["turn_r"] if cmd_yaw_rate < 0.0 else GAITS["turn_l"])

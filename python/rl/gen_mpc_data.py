@@ -21,10 +21,10 @@ import mujoco
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
-from movement.leg.leg_controller import LegController
-from movement.motion.mpc import MPC, MPCConfig
-from movement.motion.core import Core
-from movement.motion.imu import Imu
+from python.movement.leg_controller import LegController
+from python.movement.mpc import MPC, MPCConfig
+from python.movement.core import Core
+from python.movement.imu import Imu
 from rl.config import OBS, NUM_JOINTS, Q_DEFAULT_PATH
 from rl.obs import build_obs, roll_history
 from sim.util.mujoco_robot_map import MuJuCoMap

@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Optional
 
 from .leg_config import Offset, Vec3
 
@@ -50,7 +49,7 @@ class Leg:
         self.step_height_mm = 40.0
         self.leg_state = LegState.HOLD
 
-        self.step_vec = Vec3(0.0, 0.0, 0.0)          # mm: foot displacement over one stance
+        self.step_x_mm = 0.0                         # foot displacement along x over one stance
 
     # ------------------------------------------------------------------
     def is_grounded(self) -> bool:
@@ -60,13 +59,12 @@ class Leg:
         """Measured foot position, leg frame, mm."""
         return self.foot_state.curr
 
-    def set_step(self, step: Vec3) -> None:
-        self.step_vec = step.copy()
+    def set_step(self, step_x_mm: float) -> None:
+        self.step_x_mm = step_x_mm
 
     def get_nominal_landing_pos(self) -> Vec3:
         p = Offset.neutral_foot_pos_lf[self.id].copy()
-        p.x += self.step_vec.x / 2.0
-        p.y += self.step_vec.y / 2.0
+        p.x += self.step_x_mm / 2.0
         return p
 
     def swing_time_remaining_s(self) -> float:
@@ -81,10 +79,9 @@ class Leg:
         self.leg_state = LegState.SWING
 
     def update(self, in_stance: bool, progress: float, swing_s: float, step_height_mm: float,
-               measured_lf: Vec3, landing: Optional[Vec3] = None) -> None:
+               measured_lf: Vec3) -> None:
         """in_stance / progress / swing_s come from GaitScheduler.leg_phase / swing_s_for.
-        measured_lf = foot position from FK of the measured joint angles (mm, leg frame).
-        `landing` overrides the swing target chosen at liftoff (used by recentering)."""
+        measured_lf = foot position from FK of the measured joint angles (mm, leg frame)."""
         self.swing_s = swing_s
         self.step_height_mm = step_height_mm
 
@@ -95,7 +92,7 @@ class Leg:
         else:
             if self.leg_state != LegState.SWING:                  # liftoff from the measured foot
                 self.foot_state.target = measured_lf.copy()
-                self.start_swing(landing if landing is not None else self.get_nominal_landing_pos())
+                self.start_swing(self.get_nominal_landing_pos())
             self._update_swing(progress)
 
         self.foot_state.curr = measured_lf.copy()

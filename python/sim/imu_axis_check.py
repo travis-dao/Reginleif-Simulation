@@ -7,7 +7,7 @@ import numpy as np
 import mujoco
 import mujoco.viewer
 
-from movement.motion.state_estimator import make_imu
+from python.movement.state_estimator import make_imu
 from sim.util.build_sim_xml import build_sim_xml
 
 SRC = "models/body/xml/reginleif.xml"

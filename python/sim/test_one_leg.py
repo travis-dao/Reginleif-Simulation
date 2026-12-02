@@ -12,14 +12,15 @@ import numpy as np
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
-from movement.leg import Theta3, FK
-import movement.leg.leg_config as leg_cfg
-from sim.util import build_sim_xml, INITIAL_JOINT_ANGLES
-import sim.config as cfg
-from sim.one_leg_cartesian_pd import OneLegCartesianPD
+from movement import *
+import movement.leg_config as leg_config
+
+import util
+from util import INITIAL_JOINT_ANGLES, OneLegCartesianPD
+import config
 
 LEG_ID = 0
-START_HEIGHT = 0.5
+START_HEIGHT = 0.3
 PRINT_EVERY_STEPS = 1000
 
 
@@ -27,21 +28,10 @@ def vec3_array(v) -> np.ndarray:
     return np.array([v.x, v.y, v.z], dtype=float)
 
 
-def set_initial_joint_angles(model: mujoco.MjModel, data: mujoco.MjData) -> None:
-    """Set configured initial joint angles, stored in radians."""
-    for joint_name, angle in INITIAL_JOINT_ANGLES.items():
-        jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
-        if jid < 0:
-            raise ValueError(f"Joint '{joint_name}' not found")
-
-        qpos_adr = int(model.jnt_qposadr[jid])
-        data.qpos[qpos_adr] = angle
-
-
 def main() -> None:
     # Build a separate XML for this experiment.
     dst = str(Path(__file__).resolve().parents[2] / "models" / "spider" / "reginleif_one_leg.xml")
-    build_sim_xml(cfg.SRC, dst, start_height=START_HEIGHT)
+    util.build_sim_xml(config.SRC, dst, start_height=START_HEIGHT)
 
     model = mujoco.MjModel.from_xml_path(dst)
     data = mujoco.MjData(model)
@@ -50,7 +40,7 @@ def main() -> None:
     model.opt.gravity[:] = 0.0
 
     mujoco.mj_resetData(model, data)
-    set_initial_joint_angles(model, data)
+    util.init_joints(model, data)
     mujoco.mj_forward(model, data)
 
     # ---------------------------------------------------------------
@@ -64,7 +54,7 @@ def main() -> None:
         tibia=float(servo_angles_deg[2]),
     )
 
-    fk_foot = FK.solve_servo(leg_id=LEG_ID, servo_angles=angles, coxa_offset=leg_cfg.BODY_COXA_X_MM, femur=leg_cfg.FEMUR_LENGTH_MM, tibia=leg_cfg.TIBIA_LENGTH_MM)
+    fk_foot = FK.solve_servo(leg_id=LEG_ID, servo_angles=angles, coxa_offset=leg_config.BODY_COXA_X_MM, femur=leg_config.FEMUR_LENGTH_MM, tibia=leg_config.TIBIA_LENGTH_MM)
 
     # FK returns millimetres in the leg frame.
     neutral_leg_mm = vec3_array(fk_foot)
@@ -78,7 +68,7 @@ def main() -> None:
     # ---------------------------------------------------------------
     # 2. Compare MuJoCo's initial foot position in the same frame.
     # ---------------------------------------------------------------
-    controller = OneLegCartesianPD(model, data, leg_id=LEG_ID, base_body_name=cfg.BASE_BODY_NAME, leg_frame_body_name=f"leg{LEG_ID}_yaw_motor_link")
+    controller = OneLegCartesianPD(model, data, leg_id=LEG_ID, base_body_name=config.BASE_BODY_NAME, leg_frame_body_name=f"leg{LEG_ID}_yaw_motor_link")
 
     mujoco_foot_leg_m = controller.endpoint_position()
     mujoco_foot_leg_mm = mujoco_foot_leg_m * 1000.0

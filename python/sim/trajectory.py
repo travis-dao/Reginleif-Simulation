@@ -12,30 +12,26 @@ from pathlib import Path
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
-from movement.leg.leg_controller import LegController
-from movement.motion.mpc import MPC, MPCConfig
-from movement.motion.core import Core
-from movement.motion.imu import Imu
-from sim.util import build_sim_xml, subtree_inertia, map_input_to_command, make_hold_base, Logger
-import sim.config as cfg
+from movement import *
+import util, config
 from input import InputController, InputVisualizer, StateVisualizer
 
-build_sim_xml(cfg.SRC, cfg.DST, cfg.START_HEIGHT + 0.1)
+util.build_sim_xml(config.SRC, config.DST, config.START_HEIGHT)
 
-model = mujoco.MjModel.from_xml_path(cfg.DST)
+model = mujoco.MjModel.from_xml_path(config.DST)
+data = mujoco.MjData(model)
 
 # Gravity disabled.
 model.opt.gravity[:] = 0.0
 
-data = mujoco.MjData(model)
+mujoco.mj_resetData(model, data)
+util.init_joints(model, data)
 mujoco.mj_forward(model, data)
 
 body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
 
-mpc_cfg = MPCConfig(
-    mass=float(model.body_subtreemass[body_id]),   # whole robot, not just the trunk
-    I_body=subtree_inertia(model, data, body_id),  # base is level at t=0, so world axes == body axes
-    mu=0.4,                                        # keep <= foot friction in the XML
+mpc_config = MPCConfig(
+    mass=float(model.body_subtreemass[body_id]), I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
     # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
     Q_diag=np.array([10, 10, 20, 
                      0, 0, 50, 
@@ -44,7 +40,7 @@ mpc_cfg = MPCConfig(
                      0]),
     R_weight=1e-2, # larger = smoother forces, less chatter
 )
-mpc = MPC(mpc_cfg)
+mpc = MPC(mpc_config)
 lc = LegController(model, data, mass_kg=float(model.body_subtreemass[body_id]))
 imu = Imu(model, data, "base_link")
 
@@ -56,12 +52,11 @@ _jnt = model.body_jntadr[body_id]
 _qadr = model.jnt_qposadr[_jnt]
 core.reset(data.qpos[_qadr:_qadr + 3].copy(), np.zeros(3), imu.read())
 
-hold_base = make_hold_base(model, data)
+hold_base = util.make_hold_base(model, data)
 
 input_controller = InputController()
 # input_visualizer = InputVisualizer()
 state_visualizer = StateVisualizer()
-logger = Logger()
 NOMINAL_ONLY = True   # just watch the open-loop gait
 
 class NoAccel:
@@ -85,25 +80,24 @@ def sim():
             s = core.estimate(dt, NoAccel(imu.read()))
 
             input = input_controller.get_input()
-            if cfg.REST_S <= data.time:
-                core.v_cmd_mps, core.wz_cmd_rps = map_input_to_command(input.x, input.y, 80)
+            if config.REST_S <= data.time:
+                core.v_cmd_mps, _ = util.map_input_to_command(input.x, input.y, 80)
             else:
-                core.v_cmd_mps, core.wz_cmd_rps = 0.0, 0.0
+                core.v_cmd_mps, _ = 0.0, 0.0
 
             if NOMINAL_ONLY:
                 # what Core.step/_update_mode would normally do, minus the MPC
-                lc.set_body_command(core.v_cmd_mps / 1e-3, core.wz_cmd_rps)
-                if abs(core.v_cmd_mps) > 1e-3 or abs(core.wz_cmd_rps) > 1e-3:
+                lc.set_body_command(core.v_cmd_mps * 1e3)
+                if abs(core.v_cmd_mps) > 1e-3:
                     lc.request_start()
                 else:
                     lc.request_stop()
             else:
-                if not mpc_active and data.time > cfg.SETTLE_TIME_S and np.linalg.norm(s.linear_vel) < cfg.SETTLE_VEL:
+                if not mpc_active and data.time > config.SETTLE_TIME_S and np.linalg.norm(s.linear_vel) < config.SETTLE_VEL:
                     core.z_des = float(s.pos[2]); core.yaw_des = s.yaw
                     mpc_active = True; core._t_engaged = 0.0
                 if mpc_active:
                     core.step(dt)
-                    logger(core, data.time)
 
             state_visualizer.update(
                 gait=lc.current_gait.name,
@@ -128,4 +122,3 @@ if __name__ == "__main__":
     input_controller.stop()
     # input_visualizer.close()
     state_visualizer.close()
-    logger.save("python/sim/log/trajectory.npz")
