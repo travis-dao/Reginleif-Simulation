@@ -55,8 +55,8 @@ class LegController:
 
         # --- neutral-pose hold (active until the MPC force ramp completes) ---
         self.hold_neutral = True             # start by holding the init_joints / neutral pose
-        self.kp_hold = 1000.0                # N/m   Cartesian stiffness toward the neutral foot position
-        self.kd_hold = 20.0                  # N s/m
+        self.kp_hold = 300.0                # N/m   Cartesian stiffness toward the neutral foot position
+        self.kd_hold = 5.0                  # N s/m
 
     # --------------------------- commands ---------------------------
     def set_body_command(self, v_mm_s: float) -> None:
@@ -162,6 +162,8 @@ class LegController:
             f_static = np.array([0.0, 0.0, self.mass_kg * G / n_st])
             f_w = (1.0 - self._force_ramp) * f_static + self._force_ramp * self._f_world[i]
             tau = J.T @ (-(R_bw.T @ f_w)) - self.kd_stance * qd   # the leg pushes the ground with -f
+            if self.gravity_comp:
+                tau = tau + self.driver.get_bias(i)
 
             # hold the neutral foot position (leg frame); fades out as the MPC takes over
             if self.hold_neutral:
@@ -170,6 +172,8 @@ class LegController:
                 p_nom = _m(Offset.neutral_foot_pos_lf[i])
                 F_hold = self.kp_hold * (p_nom - p) - self.kd_hold * (J @ qd)
                 tau = tau + w * (J.T @ F_hold)
+
+        return np.clip(tau, -self.tau_max_nm, self.tau_max_nm)
 
     # --------------------------- kinematic helpers ---------------------------
     def foot_positions_body(self) -> List[Vec3]:

@@ -22,15 +22,40 @@ MAX_SPEED_MM_S = 80          # full-stick forward speed passed to map_input_to_c
 
 # The MPC plans against gravity and the engage logic waits for the robot to settle, so with a
 # free base gravity must be ON. Only turn this on for kinematics-only diagnostics.
-DISABLE_GRAVITY = False
 
+SPHERE_R = 0.0163085
+START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + SPHERE_R + 0.002   # hip height + foot radius + 2 mm
+
+def contact_report(model, data):
+    foot_gids = {}
+    for i in range(4):
+        for name in (f"leg{i}_foot", f"leg{i}_lower_leg_link_sphere"):
+            g = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
+            if g != -1:
+                foot_gids[g] = i
+    floor = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
+
+    feet = {i: np.zeros(3) for i in range(4)}      # summed world force ON the foot from the floor
+    others = {}                                    # non-foot geoms touching the floor
+    f6 = np.zeros(6)
+    for c in range(data.ncon):
+        con = data.contact[c]
+        if floor not in (con.geom1, con.geom2):
+            continue
+        other = con.geom2 if con.geom1 == floor else con.geom1
+        mujoco.mj_contactForce(model, data, c, f6)
+        f_world = con.frame.reshape(3, 3).T @ f6[:3]     # contact frame -> world
+        if other in foot_gids:
+            feet[foot_gids[other]] += f_world if con.geom1 == floor else -f_world
+        else:
+            name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, other)
+            others[name] = others.get(name, 0.0) + abs(f6[0])
+    return feet, others
 
 def build():
-    util.build_sim_xml(config.SRC, config.DST, config.START_HEIGHT)
+    util.build_sim_xml(src=config.SRC, dst=config.DST, start_height=START_HEIGHT)
 
     model = mujoco.MjModel.from_xml_path(config.DST)
-    if DISABLE_GRAVITY:
-        model.opt.gravity[:] = 0.0
 
     data = mujoco.MjData(model)
     
@@ -49,13 +74,12 @@ def build():
                          1, 1, 1,
                          50, 5, 5,
                          0]),
-        R_weight=1e-2,  # larger = smoother forces, less chatter
     ))
     lc = LegController(model, data, mass_kg=mass)
     imu = Imu(model, data, "base_link")
 
     # z_des is latched from the measured standing height once the robot has settled
-    core = Core(mpc, lc, z_des_m=0.03, solve_period_s=0.02, ramp_s=0.1)
+    core = Core(mpc, lc, z_des_m=0.0, solve_period_s=0.02)
 
     # start the estimator at the known spawn pose (the estimate lives in this world frame from here on)
     qadr = model.jnt_qposadr[model.body_jntadr[body_id]]
@@ -94,13 +118,18 @@ def sim():
                 else:
                     core.v_cmd_mps = 0.0
 
-                # state_visualizer.update(
-                #     gait=lc.current_gait.name,
-                #     leg_duty=lc.current_gait.duty,
-                #     vel_cmd_x=core.v_cmd_mps * 1e3,
-                #     vel_est_x=core.estimator.state.linear_vel[0] * 1e3,
-                #     vel_real=lc.body_speed(),
-                # )
+                state_visualizer.update(
+                    gait=lc.current_gait.name,
+                    leg_duty=lc.current_gait.duty,
+                    vel_cmd_x=core.v_cmd_mps * 1e3,
+                    vel_est_x=core.estimator.state.linear_vel[0] * 1e3,
+                    vel_real=lc.body_speed(),
+                    est_z=s.pos[2],
+                    des_z=core.z_des,
+                    lin_vel_z=core.state.linear_vel[2],
+                    des_f_z=core.mpc.cfg.mass * 9.81 / 4,
+                    f_z=np.round(core._f_world[0, 2], 1)
+                )
 
                 # Engage MPC once the robot has settled.
                 if not mpc_active:
@@ -109,6 +138,8 @@ def sim():
                         core.yaw_des = s.yaw
                         core._t_engaged = 0.0
                         mpc_active = True
+                        mg4 = core.mpc.cfg.mass * 9.81 / 4
+                        mpc.U_prev = np.tile(np.tile([0.0, 0.0, mg4], 4), core.mpc.N)
 
                         print(f"MPC engaged at t={data.time:.2f}s, z_des={core.z_des:.3f} m")
                         print(f"Base height: {data.xpos[body_id][2]:.3f} m")

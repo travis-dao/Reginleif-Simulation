@@ -9,3 +9,4 @@ from .leg_config import *
 from .leg_controller import LegController
 from .leg import Leg, LegState
 from .movement import IK, FK, LegDriver
+from .limits import JointConfig

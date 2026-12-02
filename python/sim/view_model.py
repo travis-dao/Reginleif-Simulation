@@ -11,10 +11,9 @@ from pathlib import Path
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
-from .util import build_sim_xml
-import config
+import util, config
 
-build_sim_xml(config.SRC, config.DST)
+util.build_sim_xml(config.SRC, config.DST)
 
 model = mujoco.MjModel.from_xml_path(config.DST)
 data = mujoco.MjData(model)

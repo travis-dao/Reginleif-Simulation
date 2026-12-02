@@ -3,6 +3,8 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import math
 
+from movement import JointConfig
+
 REF_JOINT_ANGLES_DEG = {
     "leg2_coxa": 90.0, "leg2_femur": 90.0, "leg2_tibia": 90.0,
     "leg1_coxa": 90.0, "leg1_femur": 90.0, "leg1_tibia": 90.0,
@@ -14,10 +16,10 @@ REF_JOINT_ANGLES = {
 }
 
 INITIAL_JOINT_ANGLES_DEG = {
-    "leg2_coxa": 120, "leg2_femur": 155, "leg2_tibia": 50,
-    "leg1_coxa": 60,  "leg1_femur": 155, "leg1_tibia": 50,
-    "leg3_coxa": 60,  "leg3_femur": 25,  "leg3_tibia": 130,
-    "leg0_coxa": 120, "leg0_femur": 25,  "leg0_tibia": 130,
+    "leg2_coxa": 120, "leg2_femur": 150, "leg2_tibia": 60,
+    "leg1_coxa": 60,  "leg1_femur": 150, "leg1_tibia": 60,
+    "leg3_coxa": 60,  "leg3_femur": 30,  "leg3_tibia": 120,
+    "leg0_coxa": 120, "leg0_femur": 30,  "leg0_tibia": 120,
 }
 INITIAL_JOINT_ANGLES = {
     k: math.radians(v) for k, v in INITIAL_JOINT_ANGLES_DEG.items()
@@ -124,6 +126,12 @@ def remap_xml_names(root):
                         break
 
 
+def _limit_for(joint_name: str):
+    """'leg2_femur' -> JointLimit from ServoConfig (servo degrees, same convention as qpos)."""
+    leg, jn = joint_name.split("_", 1)
+    return getattr(JointConfig.limits[int(leg[3:])], jn)
+
+
 def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float | None = None):
     """Remap the full XML model and configure the simulation."""
     tree = ET.parse(src)
@@ -135,6 +143,23 @@ def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float 
 
     # Remap all named elements and references before configuring joints.
     remap_xml_names(root)
+
+    # Increase friction on all foot sphere geoms.
+    foot_geoms = []
+
+    for geom in wb.iter("geom"):
+        name = geom.get("name", "")
+
+        if name.endswith("_sphere"):
+            geom.set("contype", "1")
+            geom.set("conaffinity", "1")
+            geom.set("friction", "2.0 0.1 0.1")
+            foot_geoms.append(name)
+
+    if not foot_geoms:
+        raise ValueError("No foot geoms ending in '_sphere' found")
+
+    # print(f"Configured foot friction for: {foot_geoms}")
 
     if start_height is not None:
         torso = wb.find(".//body[@name='base_link']")
@@ -161,10 +186,14 @@ def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float 
         ref = REF_JOINT_ANGLES[name]
         joint.set("ref", f"{ref:.6f}")
 
-        joint_range = joint.get("range")
-        if joint_range is not None:
-            lo, hi = map(float, joint_range.split())
-            joint.set("range", f"{lo + ref:.6f} {hi + ref:.6f}")
+        # limits.py is per-leg, already in the servo/qpos convention -> absolute radians
+        lim = _limit_for(name)
+        joint.set("limited", "true")
+        joint.set("range", f"{math.radians(lim.min_deg):.6f} {math.radians(lim.max_deg):.6f}")
+
+        q0 = INITIAL_JOINT_ANGLES_DEG[name]
+        if not (lim.min_deg <= q0 <= lim.max_deg):
+            raise ValueError(f"{name}: initial angle {q0} deg outside limits [{lim.min_deg}, {lim.max_deg}]")
 
         renamed.append(name)
 
@@ -195,7 +224,9 @@ def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float 
     ET.SubElement(keyframe, "key", name="initial", qpos=" ".join(f"{value:.6f}" for value in qpos))
 
     # Add floor and lighting.
-    ET.SubElement(wb, "geom", name="floor", type="plane", size="10 10 0.1", pos="0 0 0", rgba="0.8 0.8 0.8 1", contype="1", conaffinity="1")
+    ET.SubElement(wb, "geom", name="floor", type="plane", 
+                  size="10 10 0.1", pos="0 0 0", rgba="0.8 0.8 0.8 1", 
+                  contype="1", conaffinity="1", friction="2.0 0.1 0.1")
     ET.SubElement(wb, "light", name="top_light", pos="0 0 5", dir="0 0 -1", diffuse="0.6 0.6 0.6")
 
     # Replace actuators with one motor per mapped joint.

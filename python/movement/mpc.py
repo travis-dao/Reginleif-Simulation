@@ -123,10 +123,15 @@ class Model:
 class DiscreteModel:
     Ad: np.ndarray
     Bd: np.ndarray
-
+    
     @staticmethod
     def discretize(m: Model, dt: float) -> "DiscreteModel":
-        return DiscreteModel(Ad=expm(m.A * dt), Bd=m.B * dt)  # B: first-order approximation
+        n, mdim = m.B.shape
+        M = np.zeros((n + mdim, n + mdim))
+        M[:n, :n] = m.A * dt
+        M[:n, n:] = m.B * dt
+        E = expm(M)
+        return DiscreteModel(Ad=E[:n, :n], Bd=E[:n, n:])
 
 
 # ----------------------------------------------------------------------------
@@ -159,7 +164,7 @@ class MPCConfig:
     f_max: float = 90.0
     # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
     Q_diag: np.ndarray = field(default_factory=lambda: np.ones(NX))
-    R_weight: float = 1e-4
+    R_weight: float = 1e-6
 
 
 class MPC:
@@ -202,7 +207,7 @@ class MPC:
         self.U_prev = np.zeros(NU * N)
 
         # W = weight, D = difference
-        W = 1e-2  # tune: 1e-4 .. 1e-2
+        W = 1e-6  # tune: 1e-4 .. 1e-2
         D = np.eye(NU * N) - np.eye(NU * N, k=-NU)   # (DU)_k = u_k - u_{k-1}
         self.DtWD = W * D.T @ D
         self.DtW = W * D.T
