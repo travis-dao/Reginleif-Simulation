@@ -160,7 +160,7 @@ class MPCConfig:
     mass: float = 12.0
     I_body: np.ndarray = field(default_factory=lambda: np.eye(3))
     mu: float = 0.4
-    f_min: float = 0.0
+    f_min: float = 3.0
     f_max: float = 90.0
     # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
     Q_diag: np.ndarray = field(default_factory=lambda: np.ones(NX))
@@ -207,7 +207,7 @@ class MPC:
         self.U_prev = np.zeros(NU * N)
 
         # W = weight, D = difference
-        W = 1e-6  # tune: 1e-4 .. 1e-2
+        W = 1e-3  # tune: 1e-4 .. 1e-2
         D = np.eye(NU * N) - np.eye(NU * N, k=-NU)   # (DU)_k = u_k - u_{k-1}
         self.DtWD = W * D.T @ D
         self.DtW = W * D.T

@@ -1,10 +1,13 @@
-"""Phase-based gait definition + scheduler (replaces the sequential swing clock).
+"""
+GaitScheduler is event driven. One leg swings at a time (order FL, BR, FR, BL); a swing only ends
+when the foot is MEASURED loaded again (touchdown), however long that takes. The next swing starts
+right away, as soon as the three feet that stay down are loaded. With one leg swinging at a time
+the duty is 0.75: each leg is down for 3 swing-times and up for 1.
 
-Leg order everywhere: FL, FR, BR, BL  (matches your estimator / right legs = 1, 2).
-One phase variable `phi` in [0,1) advances at 1/period. Leg i is at phase (phi + offset_i) % 1:
-    phase <  duty  -> stance   (progress = phase / duty)
-    phase >= duty  -> swing    (progress = (phase - duty) / (1.0 - duty))
-duty < 0.5 on a bound/pronk gives a real flight phase.
+Gait timing follows the target velocity with the step length held constant:
+    body travel per stance = step length      ->  stance_s = L / v
+    period T = stance_s / duty = L / (duty v),  swing = (1 - duty) T,  clamped to [T_min, T_max]
+Below the speed that needs T_max the step shrinks (step = v * stance_s) instead of the gait slowing.
 """
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -12,17 +15,20 @@ from typing import List, Optional, Tuple
 FL, FR, BR, BL = range(4)
 
 # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
-Q_WALK  = (0.25, 0.25, 10.0, 2.0, 2.0, 50.0, 0.0, 0.0, 0.3, 0.2, 0.2, 0.1, 0.0)
-Q_BOUND = (0.25, 2.00, 10.0, 2.0, 2.0, 50.0, 0.1, 1.0, 0.3, 0.2, 0.2, 0.1, 0.0)
+# controlled fall: no x/y position target, velocity and attitude carry the weight
+Q_WALK = (5.0, 20.0, 10.0, 0.0, 0.0, 50.0, 1.0, 1.0, 0.5, 50.0, 30.0, 2.0, 0.0)
+
 
 @dataclass(frozen=True)
 class Gait:
     name: str
-    period_s: float
-    duty: float # stance fraction -> 1.0 = stand (clock frozen)
-    offsets: Tuple[float, float, float, float]
-    step_height_mm: float = 25.0
-    max_reach_mm: float = 60 # foot excursion limit around neutral
+    period_s: float               # nominal full 4-leg cycle (baseline speed)
+    duty: float                   # per-leg stance fraction -> 1.0 = stand
+    step_height_mm: float = 50.0
+    step_length_mm: float = 200.0   # stride per stance, held constant while speed allows
+    max_reach_mm: float = 130.0     # foot excursion limit around neutral (clamps every landing target)
+    period_min_s: float = 0.6       # fastest cycle (swing = 0.15 s)
+    period_max_s: float = 0.8       # slowest cycle (swing = 0.4 s)
     mpc_Q: Optional[Tuple[float, ...]] = Q_WALK
 
     @property
@@ -32,113 +38,121 @@ class Gait:
     @property
     def swing_s(self) -> float: return (1.0 - self.duty) * self.period_s
 
-    def phase(self, i: int, phi: float) -> float: return (phi + self.offsets[i]) % 1.0
-    def in_stance(self, i: int, phi: float) -> bool: return self.phase(i, phi) < self.duty
+    # ---- velocity -> gait timing (mm/s in, seconds / mm out) ----
+    @property
+    def v_nom_mm_s(self) -> float:
+        """Speed at which the nominal period gives exactly the full step length."""
+        return self.step_length_mm / max(self.stance_s, 1e-6)
 
-STAND = Gait("stand", 0.30, 1.00, (0.0, 0.0, 0.0, 0.0))
-WALK  = Gait("walk",  1.6,  0.75, (0.75, 0.25, 0.5, 0.0), step_height_mm=40.0)   # swing 0.4 s
-WALK_B  = Gait("walk_b",  2.0,  0.8, (0.5, 0.0, 0.75, 0.25), step_height_mm=40.0, max_reach_mm=40.0)   # swing 0.4 s
-TURN_R  = Gait("turn_r",  2.0,  0.8, (0.0, 0.75, 0.5, 0.25), step_height_mm=40.0, max_reach_mm=40.0)   # swing 0.4 s
-TURN_L  = Gait("turn_l",  2.0,  0.8, (0.75, 0.0, 0.25, 0.5), step_height_mm=40.0, max_reach_mm=40.0)   # swing 0.4 s
-TROT  = Gait("trot",  0.35, 0.55, (0.0, 0.5, 0.0, 0.5),   step_height_mm=30.0)   # duty .55: small overlap, safer on servos
-PACE  = Gait("pace",  0.35, 0.55, (0.0, 0.5, 0.5, 0.0),   step_height_mm=30.0)
-BOUND = Gait("bound", 0.30, 0.40, (0.0, 0.0, 0.5, 0.5),   step_height_mm=35.0, mpc_Q=Q_BOUND)
-PRONK = Gait("pronk", 0.30, 0.35, (0.0, 0.0, 0.0, 0.0),   step_height_mm=35.0, mpc_Q=Q_BOUND)
+    @property
+    def v_max_mm_s(self) -> float:
+        """Fastest speed the step length supports at the shortest period."""
+        return self.step_length_mm / max(self.duty * self.period_min_s, 1e-6)
 
-GAITS = {g.name: g for g in (STAND, WALK, WALK_B, TURN_R, TURN_L, TROT, PACE, BOUND, PRONK)}
+    def period_for(self, v_mm_s: float) -> float:
+        if v_mm_s <= 1e-3:
+            return self.period_max_s
+        t = self.step_length_mm / (self.duty * v_mm_s)
+        return min(max(t, self.period_min_s), self.period_max_s)
+
+    def step_for(self, v_mm_s: float) -> float:
+        """Stride per stance: the full step length unless the period is clamped slow."""
+        v = min(max(v_mm_s, 0.0), self.v_max_mm_s)
+        return min(self.step_length_mm, v * self.duty * self.period_for(v))
+
+
+STAND = Gait("stand", 0.30, 1.00)
+WALK = Gait("walk", 1.2, 0.75)      # 1.2 s cycle, 0.3 s swing, 0.9 s stance -> 222 mm/s for a 200 mm step
+
+GAITS = {g.name: g for g in (STAND, WALK)}
+
 
 class GaitScheduler:
-    """Single source of truth for contact: the legs AND the MPC contact table both read it.
+    """Single source of truth for contact: the legs AND the MPC contact table both read it."""
 
-    Gait changes are queued and applied at the next cycle boundary (immediately from stand).
-    Any swing in flight at the switch is finished with its old timing (`_fin`), so a leg is never
-    yanked to the ground mid-swing.
-    """
-
-    def __init__(self, gait: Gait = STAND):
-        self.gait = gait
-        self.pending: Optional[Gait] = None
-        self.phi = 0.0
-        self._fin = [0.0] * 4 # remaining seconds of a swing that outlives a gait switch
-        self._fin_total = [1.0] * 4
-        self.last_swing = -1
+    def __init__(self, gait: Gait = STAND, order=(FL, BR, FR, BL), min_swing_frac: float = 0.5):
+        self.gait, self.pending = gait, None
+        self.order = tuple(order)
+        self.min_swing_frac = min_swing_frac
+        self.period = WALK.period_s                 # requested cycle time (set_period), applied at swing start
+        self.t_swing = (1.0 - WALK.duty) * self.period   # latched for the swing in progress
+        self.min_swing = self.min_swing_frac * self.t_swing
+        self.swinging, self.k, self.t, self._lifted = False, 0, 0.0, False
 
     # -------------------------- control --------------------------
-    def request(self, gait: Gait) -> None:
-        if gait is self.gait:
+    def set_period(self, period_s: float) -> None:
+        """Cycle time for the NEXT swing. The swing in progress keeps its latched duration."""
+        self.period = period_s
+
+    def _next_swing_s(self) -> float:
+        return (1.0 - self.gait.duty) * self.period
+
+    def request(self, g: Gait) -> None:
+        if g.is_stand:
+            if not self.gait.is_stand:
+                self.pending = g
+                if not self.swinging:                       # between swings: stop right away
+                    self.gait, self.pending = g, None
+        else:
             self.pending = None
-            return
-        self.pending = gait
-        if self.gait.is_stand or gait.is_stand:
-            self._apply_pending()
+            if self.gait.is_stand:
+                self.swinging, self.t = False, 0.0          # first swing as soon as the other feet are loaded
+            self.gait = g
 
-    def advance(self, dt_s: float) -> None:
-        for i in range(4):
-            self._fin[i] = max(0.0, self._fin[i] - dt_s)
+    def advance(self, dt_s: float, loaded=None) -> None:
+        """loaded: (4,) bools of MEASURED foot contact (None = assume all loaded)."""
         if self.gait.is_stand:
-            return # clock frozen while standing
-        phi_prev = self.phi
-        self.phi += dt_s / self.gait.period_s
-        if self.phi >= 1.0:
-            self.phi -= 1.0
-            if self.pending is not None:
-                self._apply_pending(phi_prev, dt_s)
-
-    def _apply_pending(self, phi_prev: Optional[float] = None, elapsed_s: float = 0.0) -> None:
-        """phi_prev = phase just BEFORE the cycle boundary. Only legs that were already airborne
-        then are finished with the old timing; a swing that would only have started at the
-        boundary is dropped (the new gait / STAND owns it)."""
-        old, new = self.gait, self.pending
-        if not old.is_stand:
-            phi_eval = self.phi if phi_prev is None else phi_prev
-            for i in range(4):
-                ph = old.phase(i, phi_eval)
-                if ph >= old.duty: # airborne under the old gait -> let it land before switching
-                    rem = (1.0 - (ph - old.duty) / (1.0 - old.duty)) * old.swing_s - elapsed_s
-                    if rem > self._fin[i]:
-                        self._fin[i], self._fin_total[i] = rem, old.swing_s
-        carry = 0.0 if (old.is_stand or new.is_stand) else self.phi * old.period_s / new.period_s
-        self.gait, self.pending, self.phi = new, None, carry
+            return
+        loaded = [True] * 4 if loaded is None else loaded
+        self.t += dt_s
+        if self.swinging:
+            j = self.order[self.k]
+            self._lifted |= not loaded[j]
+            if self._lifted and self.t >= self.min_swing and loaded[j]:     # measured touchdown
+                self.swinging, self.k, self.t = False, (self.k + 1) % 4, 0.0
+                if self.pending is not None:
+                    self.gait, self.pending = self.pending, None
+        else:
+            # start the next swing as soon as the three feet that STAY down are loaded. The foot
+            # about to lift is not required to be loaded: a far-behind foot carries little force
+            # and would otherwise block the whole sequence.
+            nxt = self.order[self.k]
+            if all(l for i, l in enumerate(loaded) if i != nxt):
+                self.t_swing = self._next_swing_s()          # latch the timing for this swing
+                self.min_swing = self.min_swing_frac * self.t_swing
+                self.swinging, self.t, self._lifted = True, 0.0, False
 
     # -------------------------- queries (now) --------------------------
     def leg_phase(self, i: int) -> Tuple[bool, float]:
-        """(in_stance, progress 0..1 within the current stance/swing)."""
-        if self._fin[i] > 0.0:
-            return False, 1.0 - self._fin[i] / self._fin_total[i]
-        g = self.gait
-        ph = g.phase(i, self.phi)
-        if ph < g.duty:
-            return True, ph / g.duty
-        else:
-            return False, (ph - g.duty) / max(1.0 - g.duty, 1e-9)
+        """(in_stance, swing progress 0..1; saturates at 1 while the foot is late)."""
+        if self.swinging and i == self.order[self.k]:
+            return False, min(self.t / self.t_swing, 1.0)
+        return True, 0.0
+
+    def overdue_s(self, i: int) -> float:
+        return max(self.t - self.t_swing, 0.0) if (self.swinging and i == self.order[self.k]) else 0.0
 
     def swing_s_for(self, i: int) -> float:
-        return self._fin_total[i] if self._fin[i] > 0.0 else self.gait.swing_s
-
-    # -------------------------- queries (future, for MPC) --------------------------
-    def in_stance(self, i: int, t: float = 0.0) -> bool:
-        g, fin = self.gait, self._fin[i]
-        if self.pending is not None and not g.is_stand:
-            tw = (1.0 - self.phi) * g.period_s                  # time to the cycle boundary
-            if t >= tw:
-                rem = max(fin - tw, self._swing_left(i, tw))
-                if t - tw < rem:
-                    return False
-                return self.pending.in_stance(i, (t - tw) / self.pending.period_s)
-        if t < fin:
-            return False
-        return g.in_stance(i, self.phi + t / g.period_s)
-
-    def contact_at(self, t: float) -> List[bool]:
-        return [self.in_stance(i, t) for i in range(4)]
-
-    def _swing_left(self, i: int, tw: float) -> float:
-        g = self.gait
-        ph = g.phase(i, self.phi + tw / g.period_s)
-        if ph < g.duty:
-            return 0.0
-        else:
-            return (1.0 - (ph - g.duty) / max(1.0 - g.duty, 1e-9)) * g.swing_s
+        return self.t_swing
 
     def settled(self) -> bool:
-        return self.gait.is_stand and self.pending is None and max(self._fin) <= 0.0
+        return self.gait.is_stand and self.pending is None
+
+    # -------------------------- queries (future, for MPC) --------------------------
+    def contact_at(self, tau: float) -> List[bool]:
+        """Nominal future timeline (clock based; the MPC only needs the expected touchdown)."""
+        if self.gait.is_stand:
+            return [True] * 4
+        sw, k, t = self.swinging, self.k, self.t
+        t_next = self._next_swing_s()
+        rem = max(self.t_swing - t, 0.03) if sw else 0.0
+        while tau > rem:
+            tau -= rem
+            if sw:
+                k = (k + 1) % 4
+            sw = not sw
+            rem = t_next if sw else 0.0
+        c = [True] * 4
+        if sw:
+            c[self.order[k]] = False
+        return c

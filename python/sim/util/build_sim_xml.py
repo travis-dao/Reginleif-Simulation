@@ -16,10 +16,10 @@ REF_JOINT_ANGLES = {
 }
 
 INITIAL_JOINT_ANGLES_DEG = {
-    "leg2_coxa": 120, "leg2_femur": 150, "leg2_tibia": 60,
-    "leg1_coxa": 60,  "leg1_femur": 150, "leg1_tibia": 60,
-    "leg3_coxa": 60,  "leg3_femur": 30,  "leg3_tibia": 120,
-    "leg0_coxa": 120, "leg0_femur": 30,  "leg0_tibia": 120,
+    "leg2_coxa": 120, "leg2_femur": 150, "leg2_tibia": 50,
+    "leg1_coxa": 60,  "leg1_femur": 150, "leg1_tibia": 50,
+    "leg3_coxa": 60,  "leg3_femur": 30,  "leg3_tibia": 130,
+    "leg0_coxa": 120, "leg0_femur": 30,  "leg0_tibia": 130,
 }
 INITIAL_JOINT_ANGLES = {
     k: math.radians(v) for k, v in INITIAL_JOINT_ANGLES_DEG.items()

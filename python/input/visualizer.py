@@ -6,6 +6,8 @@ import threading
 import time
 from typing import TYPE_CHECKING
 from dataclasses import fields, is_dataclass
+from enum import Enum
+import numpy as np
 
 if TYPE_CHECKING:
     from input.input import Input
@@ -75,19 +77,40 @@ class InputVisualizer(PygameWindow):
 
 
 class StateVisualizer(PygameWindow):
-    """Text readout that expands dataclasses into their attributes."""
-
     def __init__(self):
         super().__init__("state", send_hz=20.0)
+
+    @staticmethod
+    def _vec(v) -> str:
+        return "(" + ", ".join(f"{float(c):+.3f}" for c in v) + ")"
+
+    @staticmethod
+    def _is_vec3(value) -> bool:
+        return (not isinstance(value, (np.ndarray, type))
+                and all(hasattr(value, a) for a in ("x", "y", "z")))
 
     def update(self, **values):
         flattened = {}
 
         def flatten(name, value):
-            if is_dataclass(value) and not isinstance(value, type):
+            if self._is_vec3(value):                       # Vec3 -> one line, checked first
+                flattened[name] = self._vec((value.x, value.y, value.z))
+            elif isinstance(value, Enum):
+                flattened[name] = value.name
+            elif isinstance(value, np.ndarray):
+                if value.ndim == 2:
+                    for i, row in enumerate(value):
+                        flattened[f"{name}[{i}]"] = self._vec(row)
+                elif value.ndim == 1:
+                    flattened[name] = self._vec(value)
+                else:
+                    flattened[name] = f"{float(value):+.3f}"
+            elif is_dataclass(value) and not isinstance(value, type):
                 for field in fields(value):
-                    attr_name = f"{name}.{field.name}" if name else field.name
-                    flatten(attr_name, getattr(value, field.name))
+                    attr = f"{name}.{field.name}" if name else field.name
+                    flatten(attr, getattr(value, field.name))
+            elif isinstance(value, np.generic):
+                flatten(name, value.item())
             else:
                 flattened[name] = value
 
@@ -116,10 +139,10 @@ def _draw_joystick(pg, screen, font, s):
     screen.blit(font.render(f"Y: {y:+.2f}", True, (235, 235, 240)), (170, 275))
 
 
-STATE_ROW_HEIGHT = 28
-STATE_TOP_PADDING = 20
-STATE_BOTTOM_PADDING = 20
-STATE_WIDTH = 420
+STATE_ROW_HEIGHT = 20
+STATE_TOP_PADDING = 12
+STATE_BOTTOM_PADDING = 12
+STATE_WIDTH = 350
 
 
 def _state_window_size(s):
@@ -133,16 +156,15 @@ def _state_window_size(s):
 
 def _draw_state(pg, screen, font, s):
     for i, (k, v) in enumerate(s.items()):
-        if isinstance(v, (int, float)):
+        if isinstance(v, bool):
+            txt = f"{k}: {v}"
+        elif isinstance(v, (int, float)):
             txt = f"{k}: {v:+.3f}"
         else:
             txt = f"{k}: {v}"
 
         y = STATE_TOP_PADDING + STATE_ROW_HEIGHT * i
-        screen.blit(
-            font.render(txt, True, (235, 235, 240)),
-            (20, y),
-        )
+        screen.blit(font.render(txt, True, (235, 235, 240)), (12, y))
 
 
 # kind -> (caption, (width, height), draw function)
@@ -185,7 +207,7 @@ def _worker(kind: str):
 
     _bring_to_front()
 
-    font = pygame.font.Font(None, 26)
+    font = pygame.font.Font(None, 20 if kind == "state" else 26)
     clock = pygame.time.Clock()
 
     while state["alive"]:

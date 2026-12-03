@@ -15,13 +15,11 @@ sys.path.insert(0, str(PYTHON_DIR))
 from movement import *
 import util, config
 from util import Logger
-from input import InputController, InputVisualizer, StateVisualizer
+from input import StateVisualizer
 
 LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
 MAX_SPEED_MM_S = 80          # full-stick forward speed passed to map_input_to_command
-
-# The MPC plans against gravity and the engage logic waits for the robot to settle, so with a
-# free base gravity must be ON. Only turn this on for kinematics-only diagnostics.
+LOADED_FZ_N = 1.5            # measured foot normal force above this counts as "loaded" (touchdown)
 
 SPHERE_R = 0.0163085
 START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + SPHERE_R + 0.002   # hip height + foot radius + 2 mm
@@ -52,13 +50,23 @@ def contact_report(model, data):
             others[name] = others.get(name, 0.0) + abs(f6[0])
     return feet, others
 
+LEG_NAMES = ["FL", "FR", "BR", "BL"]
+
+def leg_debug(lc):
+    out = {}
+    for name, leg in zip(LEG_NAMES, lc.legs):
+        out[f"{name}.leg_state"] = leg.leg_state
+        out[f"{name}.foot_curr"] = leg.foot_state.curr
+        out[f"{name}.foot_target"] = leg.foot_state.target
+    return out
+
 def build():
     util.build_sim_xml(src=config.SRC, dst=config.DST, start_height=START_HEIGHT)
 
     model = mujoco.MjModel.from_xml_path(config.DST)
 
     data = mujoco.MjData(model)
-    
+
     mujoco.mj_resetData(model, data)
     util.init_joints(model, data)
     mujoco.mj_forward(model, data)
@@ -66,20 +74,24 @@ def build():
     body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
     mass = float(model.body_subtreemass[body_id])
 
+    print(f"mass={mass}")
+
     mpc = MPC(MPCConfig(
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
         # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
+        # (overwritten by gait.mpc_Q once the scheduler's gait is synced)
         Q_diag=np.array([10, 10, 20,
                          0, 0, 50,
                          1, 1, 1,
                          50, 5, 5,
                          0]),
     ))
+    # event-driven scheduler (STAND / WALK); contact is fed back from the sim each tick
     lc = LegController(model, data, mass_kg=mass)
     imu = Imu(model, data, "base_link")
 
     # z_des is latched from the measured standing height once the robot has settled
-    core = Core(mpc, lc, z_des_m=0.0, solve_period_s=0.02)
+    core = Core(mpc, lc, z_des_m=0.0, ramp_s=0.5, solve_period_s=0.02, gait=GAITS["walk"])
 
     # start the estimator at the known spawn pose (the estimate lives in this world frame from here on)
     qadr = model.jnt_qposadr[model.body_jntadr[body_id]]
@@ -91,12 +103,13 @@ def build():
 def sim():
     model, data, body_id, core, lc, imu = build()
 
-    input_controller = InputController()
-    # input_visualizer = InputVisualizer()
     state_visualizer = StateVisualizer()
     logger = Logger()
 
     mpc_active = False
+
+    prev_sw = [False] * 4
+    t_lift = [0.0] * 4
 
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
@@ -104,31 +117,30 @@ def sim():
                 step_start = time.time()
                 dt = model.opt.timestep
 
-                input_controller.update(dt)
-                cmd = input_controller.get_input()
-                # input_visualizer.update(cmd)
-
                 imu.update(dt)
                 s = core.estimate(dt, imu.read())
 
-                # forward walking only: reverse / zero stick means stand
-                if data.time >= config.REST_S:
-                    v_mps, _ = util.map_input_to_command(cmd.x, cmd.y, MAX_SPEED_MM_S)
-                    core.v_cmd_mps = max(float(v_mps), 0.0)
-                else:
-                    core.v_cmd_mps = 0.0
+                core.v_cmd_mps = 0.14 if (mpc_active and lc._force_ramp >= 1.0 and data.time >= config.REST_S) else 0.0
 
                 state_visualizer.update(
+                    # core
+                    state=core.state,                      # Mode.STAND / Mode.WALK
+                    z_des=core.z_des,
+                    # leg_controller
+                    lc_v=lc._v,
+                    moving_gait=lc.moving_gait.name,
+                    f_world=lc._f_world,                  # 4 rows, one per foot
+                    # existing
                     gait=lc.current_gait.name,
                     leg_duty=lc.current_gait.duty,
                     vel_cmd_x=core.v_cmd_mps * 1e3,
                     vel_est_x=core.estimator.state.linear_vel[0] * 1e3,
                     vel_real=lc.body_speed(),
                     est_z=s.pos[2],
-                    des_z=core.z_des,
                     lin_vel_z=core.state.linear_vel[2],
                     des_f_z=core.mpc.cfg.mass * 9.81 / 4,
-                    f_z=np.round(core._f_world[0, 2], 1)
+                    # all four legs
+                    **leg_debug(lc),
                 )
 
                 # Engage MPC once the robot has settled.
@@ -138,17 +150,36 @@ def sim():
                         core.yaw_des = s.yaw
                         core._t_engaged = 0.0
                         mpc_active = True
-                        mg4 = core.mpc.cfg.mass * 9.81 / 4
-                        mpc.U_prev = np.tile(np.tile([0.0, 0.0, mg4], 4), core.mpc.N)
 
                         print(f"MPC engaged at t={data.time:.2f}s, z_des={core.z_des:.3f} m")
                         print(f"Base height: {data.xpos[body_id][2]:.3f} m")
+                        print("z_est", s.pos[2], "z_true", data.qpos[2], "z_des", core.z_des, "neutral_hip_z", -Offset.neutral_foot_pos_lf[0].z * 1e-3)
 
                 if mpc_active:
                     core.step(dt)
+                    if (int(data.time * 20) != int((data.time - dt) * 20)):
+                        f = core._f_world
+                        print(f"t={data.time:.2f} ramp={lc._force_ramp:.2f}")
+                        print("  sum fz", round(f[:, 2].sum(), 1), "mg", round(core.mpc.cfg.mass * 9.81, 1),
+                            "| fz", np.round(f[:, 2], 1), "| fxy/fz", np.round(np.hypot(f[:, 0], f[:, 1]) / np.maximum(f[:, 2], 1e-6), 2))
                     logger(core, data.time)
 
-                lc.update(dt, core.estimator.state)
+                # measured touchdown: drives the sequential scheduler (on hardware, estimate from joint torque)
+                feet, _ = contact_report(model, data)
+                loaded = [bool(feet[i][2] > LOADED_FZ_N) for i in range(4)]
+                lc.update(dt, core.estimator.state, loaded)
+
+                for i, leg in enumerate(lc.legs):
+                    sw = not leg.is_grounded()
+                    if sw and not prev_sw[i]:
+                        t_lift[i] = data.time
+                    if prev_sw[i] and not sw:
+                        st = core.estimator.state
+                        print(f"t={data.time:.2f} {LEG_NAMES[i]} down after {data.time - t_lift[i]:.2f}s "
+                            f"(t_swing={lc.scheduler.t_swing:.2f}) "
+                            f"roll={np.degrees(st.roll):.1f} pitch={np.degrees(st.pitch):.1f} "
+                            f"v_est={np.round(st.linear_vel, 3)} v_true={np.round(data.qvel[:3], 3)}")
+                    prev_sw[i] = sw
 
                 mujoco.mj_step(model, data)
                 viewer.sync()
@@ -157,9 +188,6 @@ def sim():
                 if sleep > 0:
                     time.sleep(sleep)
     finally:
-        # always release input / plot window and keep the log, even if the loop raises
-        input_controller.stop()
-        # input_visualizer.close()
         state_visualizer.close()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         logger.save(str(LOG_PATH))

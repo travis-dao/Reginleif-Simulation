@@ -8,7 +8,7 @@ from .leg_controller import LegController
 from .gait import Gait, GAITS
 from .mpc import MPC, MPCProblem, MPCResult, State, NX, NUM_LEGS
 from .util import rotation_matrix_yaw
-from .state_estimator import StateEstimator, EstimatorConfig, ImuData
+from .state_estimator import StateEstimator, EstimatorConfig, ImuData, rot_from_rpy
 
 MM = 1e-3
 def _v_m(v: Vec3) -> np.ndarray: return np.array([v.x, v.y, v.z]) * MM
@@ -19,7 +19,10 @@ class Mode(Enum):
     WALK = auto()    # walking, or a stop still in progress
 
 class Core:
-    """Forward walking only: v_cmd_mps > 0 walks straight along the held heading (yaw_des)."""
+    """Forward walking only: v_cmd_mps > 0 walks straight along the held heading (yaw_des).
+
+    No CoM shifting: the MPC tracks velocity/attitude/height and the legs place feet with
+    capture-point feedback (controlled fall)."""
 
     def __init__(
         self,
@@ -48,6 +51,10 @@ class Core:
         self._hold_xy = None
 
         self.v_cmd_mps = 0.0             # forward speed command, m/s (<= 0 means stand)
+
+        # lower the height reference while a swing foot is late, so the body reaches the ground
+        self.z_drop_m_s = 0.05
+        self.z_drop_max_m = 0.005
 
         self.last_result: Optional[MPCResult] = None
         self._t_since = 1e9
@@ -113,6 +120,7 @@ class Core:
         if self.yaw_des is None:
             self.yaw_des = s0.yaw
         self.lc.set_body_command(self.v_cmd_mps / MM)
+        self.lc.set_pose_target(self.z_des)
         self._update_mode(s0)
         self._sync_mpc_weights()
 
@@ -139,11 +147,14 @@ class Core:
         if self.mode is Mode.STAND and self._hold_xy is not None:
             p[:2] = self._hold_xy
 
+        # a late swing foot: lower the height target a little so the body falls onto it
+        z_ref = self.z_des - min(self.z_drop_m_s * self.lc.max_overdue_s(), self.z_drop_max_m)
+
         heading = rotation_matrix_yaw(self.yaw_des)
         out = []
         for _ in range(N):
             p[:2] += heading[:2, :2] @ np.array([v, 0.0]) * dt
-            p[2] = self.z_des
+            p[2] = z_ref
 
             x = np.zeros(NX)
             x[2] = self.yaw_des
@@ -153,12 +164,9 @@ class Core:
             out.append(x)
         return out
 
-    def _foot_rel_pos(self, s0: State, x_ref, contact) -> List[np.ndarray]:
-        """Foot minus CoM, world frame, metres, per step.
-        Planted feet are fixed in the WORLD (so r shrinks/grows as the CoM advances);
-        a foot that lands inside the horizon is planted at its nominal touchdown point."""
-        R0 = rotation_matrix_yaw(s0.yaw)
-        world = [s0.pos + R0 @ _v_m(p) for p in self.lc.foot_positions_body()]
+    def _foot_rel_pos(self, s0, x_ref, contact):
+        R_full = rot_from_rpy(np.array([s0.roll, s0.pitch, s0.yaw]))
+        world = [s0.pos + R_full @ _v_m(p) for p in self.lc.foot_positions_body()]
         land_bf = [_v_m(p) for p in self.lc.landing_targets_body()]
         airborne = [not contact[0][i] for i in range(NUM_LEGS)]
 

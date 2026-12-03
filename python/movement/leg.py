@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from enum import Enum, auto
 
+import numpy as np
+
 from .leg_config import Offset, Vec3
 
 
@@ -19,19 +21,6 @@ class FootPositionState:
 
 
 class Leg:
-    """One leg = a foot-trajectory generator. It does not produce joint commands.
-
-    The GaitScheduler decides when to swing; LegController passes (in_stance, progress, measured
-    foot position) every tick and turns the result into torques.
-
-        stance -> target follows the MEASURED foot (the foot is fixed in the world; the force
-                  comes from the MPC), so liftoff starts where the foot really is
-        swing  -> smoothstep to the landing point + parabolic clearance, with an analytic
-                  target velocity for the Cartesian PD derivative term
-
-    Positions are leg frame (hip origin, body-aligned axes), mm.
-    """
-
     def __init__(self, leg_id: int):
         neutral = Offset.neutral_foot_pos_lf[leg_id]
         self.id = leg_id
@@ -49,23 +38,48 @@ class Leg:
         self.step_height_mm = 40.0
         self.leg_state = LegState.HOLD
 
-        self.step_x_mm = 0.0                         # foot displacement along x over one stance
+        self.step_x_mm = 0.0                         # base step length (stride over one stance), mm
+        self.reach_mm = 60.0                         # max landing offset from neutral (x and y), mm
+
+        # capture-point / Raibert velocity feedback added to the landing point (leg frame, mm)
+        self.fb_mm = np.zeros(2)
+        self.fb_limit_mm = 30.0
+        self.retarget_until = 0.8                    # freeze the landing point after this swing progress
+
+        # reach down when the foot is late (scheduler progress saturated at 1)
+        self.reach_down_mm_s = 400.0
+        self.reach_down_max_mm = 50.0
 
     # ------------------------------------------------------------------
     def is_grounded(self) -> bool:
         return self.leg_state != LegState.SWING
 
     def get_current_leg_pos(self) -> Vec3:
-        """Measured foot position, leg frame, mm."""
         return self.foot_state.curr
 
     def set_step(self, step_x_mm: float) -> None:
         self.step_x_mm = step_x_mm
 
+    def set_reach(self, reach_mm: float) -> None:
+        self.reach_mm = reach_mm
+
+    def set_velocity_feedback(self, dx_mm: float, dy_mm: float) -> None:
+        self.fb_mm = np.clip([dx_mm, dy_mm], -self.fb_limit_mm, self.fb_limit_mm)
+
     def get_nominal_landing_pos(self) -> Vec3:
+        """neutral + base step/2 (feedforward) + Raibert velocity feedback, clamped to the reach."""
         p = Offset.neutral_foot_pos_lf[self.id].copy()
-        p.x += self.step_x_mm / 2.0
+        r = self.reach_mm
+        p.x += float(np.clip(self.step_x_mm / 2.0 + self.fb_mm[0], -r, r))
+        p.y += float(np.clip(self.fb_mm[1], -r, r))
         return p
+
+    def get_landing_pos(self) -> Vec3:
+        """What the MPC should plan against: the committed target while swinging, so the MPC
+        and the leg agree even if the feedback changes mid-swing."""
+        if self.leg_state == LegState.SWING:
+            return self.foot_state.swing_target
+        return self.get_nominal_landing_pos()
 
     def swing_time_remaining_s(self) -> float:
         if self.leg_state != LegState.SWING:
@@ -79,9 +93,7 @@ class Leg:
         self.leg_state = LegState.SWING
 
     def update(self, in_stance: bool, progress: float, swing_s: float, step_height_mm: float,
-               measured_lf: Vec3) -> None:
-        """in_stance / progress / swing_s come from GaitScheduler.leg_phase / swing_s_for.
-        measured_lf = foot position from FK of the measured joint angles (mm, leg frame)."""
+               measured_lf: Vec3, overdue_s: float = 0.0) -> None:
         self.swing_s = swing_s
         self.step_height_mm = step_height_mm
 
@@ -93,7 +105,11 @@ class Leg:
             if self.leg_state != LegState.SWING:                  # liftoff from the measured foot
                 self.foot_state.target = measured_lf.copy()
                 self.start_swing(self.get_nominal_landing_pos())
+            if progress < self.retarget_until:                    # live capture target, frozen near touchdown
+                self.foot_state.swing_target = self.get_nominal_landing_pos()
             self._update_swing(progress)
+            # late touchdown: push the target below the ground until the foot loads
+            self.foot_state.target.z -= min(self.reach_down_mm_s * overdue_s, self.reach_down_max_mm)
 
         self.foot_state.curr = measured_lf.copy()
 

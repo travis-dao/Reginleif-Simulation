@@ -93,23 +93,6 @@ def plot(args):
     else:
         print("log has no pitch/roll: add them to Logger and rerun the sim")
 
-    # --- applied foot offsets ---
-    if "offsets" in d.files:
-        O = d["offsets"][mask]
-        fig3, axes3 = plt.subplots(3, 1, sharex=True, figsize=(9, 7))
-        for j, (ax, name) in enumerate(zip(axes3, ("X", "Y", "Z"))):
-            for i, leg in enumerate(LEG_NAMES):
-                ax.plot(tm, O[:, i, j], label=leg)
-            ax.set_ylabel(f"{name} (mm)")
-            ax.set_title(f"{name} offset - all legs (leg frame)")
-            ax.legend(ncol=4, loc="upper right")
-            ax.grid(True, alpha=0.3)
-        axes3[-1].set_xlabel("Time (s)")
-        _mark_gaits(axes3, changes)
-        fig3.tight_layout()
-    else:
-        print("log has no offsets: add them to Logger and rerun the sim")
-
     plt.show()
 
 
