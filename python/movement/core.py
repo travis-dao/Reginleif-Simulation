@@ -52,7 +52,8 @@ class Core:
         self.att_rate = att_rate_rps
         self.att_limit = att_limit_rad
         self.roll_cmd = self.pitch_cmd = 0.0
-        self.roll_ref = self.pitch_ref = 0.0
+        self.roll_ref = 0.0
+        self.pitch_ref = 0.2
         self.lc.set_attitude(0.0, 0.0)
 
         self.yaw_des: Optional[float] = None   # latched on the first solve
