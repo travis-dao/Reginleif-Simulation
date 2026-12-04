@@ -25,6 +25,7 @@
   </custom>
   <asset>
     <mesh name="base_mesh" file="torso_mesh.stl" />
+    <texture name="blue_skybox" type="skybox" builtin="gradient" rgb1="0.18 0.48 0.85" rgb2="0.65 0.82 1.0" width="512" height="3072" />
   </asset>
   <worldbody>
     <body name="base_link" pos="0 0 0.09675948720000001">

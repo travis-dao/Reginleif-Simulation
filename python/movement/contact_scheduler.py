@@ -1,0 +1,195 @@
+"""Contact scheduler: per-leg stance/swing state machine + contact mask for the MPC horizon.
+
+Leg order is (FL, FR, BR, BL), same as gait.py.
+
+Gait timing is phase based. A global phase in [0, 1) advances at dt / period. Leg i has
+    lp_i = (phase + offset_i) mod 1
+and is in stance while lp_i < duty, in swing while lp_i >= duty.
+
+Convention: at phase 0 no leg may be *mid*-swing (a swing may start exactly at phase 0). Gaits
+are only ever started from "stand" (all feet down), so the start is always supported.
+
+Switching gaits:  set_gait(name)
+    stand -> X : starts immediately at phase 0.
+    X -> stand : "stopping": legs in swing finish their swing, legs in stance do not lift off
+                 again. Once all four feet are down the gait becomes "stand".
+    X -> Y     : goes through stand (stop X, then start Y).
+    step_once  : from stand, swing one leg once and return to all-stance.
+
+Only "stand" and "walk" are defined: with a splayed stance, 2-foot gaits (trot/pace) leave a
+line of support, so they are intentionally left out. Add entries to GAITS if that changes.
+
+Usage (every control tick):
+    sched.update(dt)
+    sched.stance                                # (4,) bool, current contact
+    sched.contact_horizon(N, mpc_dt)            # N x 4 bool list -> MPCProblem.contact
+"""
+
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+FL, FR, BR, BL = range(4)
+
+
+@dataclass(frozen=True)
+class GaitParams:
+    name: str
+    period_s: float
+    duty: float                        # stance fraction of the cycle, per leg
+    offsets: Tuple[float, float, float, float]   # phase offsets (FL, FR, BR, BL)
+
+
+GAITS: Dict[str, GaitParams] = {
+    "stand": GaitParams("stand", 1.0, 1.0, (0.0, 0.0, 0.0, 0.0)),
+    # swing order BL -> FR -> BR -> FL, one foot up at a time (3-foot support, no 2-foot gaits).
+    # duty > 0.75 would add short 4-foot overlaps between consecutive swings.
+    "walk": GaitParams("walk", 0.80, 0.75, (0.0, 0.5, 0.25, 0.75)),
+}
+
+
+class ContactScheduler:
+    def __init__(self, gait: str = "stand", gaits: Optional[Dict[str, GaitParams]] = None):
+        self.gaits = dict(gaits or GAITS)
+        self.gait = self.gaits[gait]
+        self.phase = 0.0
+        self.stance = np.ones(4, dtype=bool)          # current contact state
+        self.t_in_state = np.full(4, 1e9)             # time since the last transition [s]
+        self.liftoff = np.zeros(4, dtype=bool)        # event flags, valid for the last update()
+        self.touchdown = np.zeros(4, dtype=bool)
+        self._stopping = False
+        self._pending: Optional[str] = None
+        self._shot: Optional[list] = None      # one-shot step: [leg, swing_time, elapsed]
+        self._shot_T: Optional[float] = None
+        if gait != "stand":
+            self._start(gait)
+
+    # ------------------------------------------------------------------ commands
+    def set_gait(self, name: str) -> None:
+        if name not in self.gaits:
+            raise KeyError(f"unknown gait '{name}', have {list(self.gaits)}")
+        if name == self.gait.name:                    # re-request of the running gait cancels a stop
+            self._stopping, self._pending = False, None
+        elif self.gait.name == "stand":
+            self._start(name)
+        else:
+            self._stopping = True
+            self._pending = None if name == "stand" else name
+
+    def step_once(self, leg: int, swing_time_s: float = 0.3, delay_s: float = 0.0) -> bool:
+        """One swing of `leg` from stand (all other feet stay down), then back to all-stance.
+        Returns False (and does nothing) unless the robot is in stand with all four feet down."""
+        if self.gait.name != "stand" or self._stopping or self._shot is not None or not self.stance.all():
+            return False
+        self._shot = [int(leg), float(swing_time_s), -float(delay_s)]
+        self._shot_T = float(swing_time_s)
+        return True
+
+    @property
+    def busy(self) -> bool:
+        return self._shot is not None
+
+    @property
+    def swing_time_s(self) -> float:
+        return self._shot_T if self._shot_T else (1.0 - self.gait.duty) * self.gait.period_s
+
+    @property
+    def is_stopping(self) -> bool:
+        return self._stopping
+
+    # ------------------------------------------------------------------ tick
+    def update(self, dt: float) -> np.ndarray:
+        g = self.gait
+        self.phase = (self.phase + dt / g.period_s) % 1.0
+        desired = self._desired(self.phase)
+
+        if self._shot is not None:
+            leg, T, el = self._shot
+            el += dt
+            new = np.ones(4, dtype=bool)
+            new[leg] = not (0.0 <= el < T)
+            self._shot[2] = el
+            if el >= T:
+                self._shot = None
+        elif self._stopping:
+            # finish swings in progress, never start a new one
+            still_swinging = (~self.stance) & (~desired)
+            new = ~still_swinging
+        else:
+            new = desired
+
+        self.liftoff = self.stance & ~new
+        self.touchdown = ~self.stance & new
+        changed = self.liftoff | self.touchdown
+        self.t_in_state = np.where(changed, 0.0, self.t_in_state + dt)
+        self.stance = new
+
+        if self._stopping and self.stance.all():
+            nxt = self._pending
+            self._stopping, self._pending = False, None
+            self.gait, self.phase = self.gaits["stand"], 0.0
+            if nxt is not None:
+                self._start(nxt)
+        return self.stance
+
+    # ------------------------------------------------------------------ queries
+    def swing_progress(self) -> np.ndarray:
+        """0 for stance legs, 0..1 through the swing for swing legs (for the swing trajectory)."""
+        T_sw = max(self.swing_time_s, 1e-6)
+        prog = np.clip(self.t_in_state / T_sw, 0.0, 1.0)
+        return np.where(self.stance, 0.0, prog)
+
+    def contact_horizon(self, n: int, dt: float) -> List[List[bool]]:
+        """Contact mask for MPC steps 0..n-1; step k is sampled at the start of its interval, t + k dt.
+        Step 0 therefore equals the current contact state."""
+        g = self.gait
+        off = np.asarray(g.offsets)
+        lp_now = (self.phase + off) % 1.0
+        out = []
+        for k in range(n):
+            tau = k * dt
+            if self._shot is not None:
+                leg, T, el = self._shot
+                stance = np.ones(4, dtype=bool)
+                swing = (-el <= tau < T - el)
+                stance[leg] = not swing
+            elif self._stopping:
+                # a swing in progress ends at its window end; stance legs stay down
+                remaining = np.where(lp_now >= g.duty, (1.0 - lp_now) * g.period_s, 0.0)
+                swing = (~self.stance) & (tau < remaining)
+                stance = ~swing
+            else:
+                stance = ((self.phase + tau / g.period_s + off) % 1.0) < g.duty
+            out.append([bool(s) for s in stance])
+        return out
+
+    # ------------------------------------------------------------------ internals
+    def _desired(self, phase: float) -> np.ndarray:
+        g = self.gait
+        return ((phase + np.asarray(g.offsets)) % 1.0) < g.duty
+
+    def _start(self, name: str) -> None:
+        self.gait = self.gaits[name]
+        self.phase = 0.0
+        self._stopping, self._pending = False, None
+        # state is all-stance here (we only start from stand); a swing starting exactly at
+        # phase 0 shows up as a liftoff on the first update()
+
+
+if __name__ == "__main__":
+    s = ContactScheduler()
+    dt = 0.001
+    for name, t_run in (("walk", 1.7), ("stand", 1.5), ("walk", 0.9), ("stand", 1.5)):
+        s.set_gait(name)
+        n_swing_max, n_tick = 0, int(t_run / dt)
+        for _ in range(n_tick):
+            s.update(dt)
+            n_swing_max = max(n_swing_max, int((~s.stance).sum()))
+        print(f"{name:6s} -> gait={s.gait.name:5s} stopping={s.is_stopping} "
+              f"max feet in swing={n_swing_max} stance={s.stance.astype(int)}")
+    s.set_gait("walk")
+    s.update(0.0501)
+    print("horizon (walk):")
+    for row in s.contact_horizon(10, 0.03):
+        print("  ", np.array(row).astype(int))

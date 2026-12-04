@@ -131,6 +131,24 @@ def _limit_for(joint_name: str):
     leg, jn = joint_name.split("_", 1)
     return getattr(JointConfig.limits[int(leg[3:])], jn)
 
+def add_blue_skybox(root):
+    """Add a procedural blue skybox texture to the MuJoCo XML."""
+    asset = root.find("asset")
+
+    if asset is None:
+        asset = ET.Element("asset")
+        root.insert(0, asset)
+
+    # Remove an existing skybox texture so this is safe to call repeatedly.
+    for texture in list(asset.findall("texture")):
+        if texture.get("type") == "skybox":
+            asset.remove(texture)
+
+    ET.SubElement(asset,"texture",
+        name="blue_skybox", type="skybox", builtin="gradient",
+        rgb1="0.18 0.48 0.85", rgb2="0.65 0.82 1.0",
+        width="512", height="3072",
+    )
 
 def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float | None = None):
     """Remap the full XML model and configure the simulation."""
@@ -143,6 +161,7 @@ def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float 
 
     # Remap all named elements and references before configuring joints.
     remap_xml_names(root)
+    add_blue_skybox(root)
 
     # Increase friction on all foot sphere geoms.
     foot_geoms = []

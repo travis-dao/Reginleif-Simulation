@@ -155,7 +155,7 @@ class MPCResult:
 
 @dataclass
 class MPCConfig:
-    horizon: int = 10
+    horizon: int = 20
     dt: float = 0.03
     mass: float = 12.0
     I_body: np.ndarray = field(default_factory=lambda: np.eye(3))

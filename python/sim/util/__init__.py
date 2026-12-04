@@ -4,3 +4,4 @@ from .log import Logger
 from .hold_base import make_hold_base
 from .one_leg_cartesian_pd import OneLegCartesianPD
 from .init_joints import init_joints
+from .draw_arrow import draw_arrow
