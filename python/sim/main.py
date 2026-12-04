@@ -130,12 +130,12 @@ def sim():
                 lc.update(dt, core.estimator.state)
 
                 mujoco.mj_step(model, data)
-                util.draw_arrow(viewer, model, data, core._f_world)
+                util.draw_arrow(viewer, model, data, core)
                 viewer.sync()
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep)
+                    time.sleep(sleep * 5)
     finally:
         state_visualizer.close()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
