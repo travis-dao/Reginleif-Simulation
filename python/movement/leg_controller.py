@@ -49,6 +49,7 @@ class LegController:
         self._state = State()
         self._f_world = np.zeros((4, 3))     # MPC ground forces on the feet, world frame
         self._force_ramp = 0.0               # 0 = static weight share, 1 = full MPC force
+        self._f_push_w = np.zeros((4, 3))    # StancePlanner feed-forward push force (world), faded out by the ramp
         self._stance = [True] * 4            # set by the ContactScheduler
         self.nom_offset_xy = np.zeros((4, 2))  # per-leg shift of the nominal foot (body frame, m); grows with each step
         self._com_shift_w = np.zeros(2)      # commanded CoM shift from the base hold position, world xy
@@ -73,6 +74,11 @@ class LegController:
         Held between solves; rotated into the body frame every control tick."""
         self._f_world = np.asarray(f_world, dtype=float).reshape(4, 3).copy()
         self._force_ramp = float(min(max(ramp, 0.0), 1.0))
+
+    def set_stance_push(self, f_world: np.ndarray) -> None:
+        """Feed-forward push (4,3), world frame, force of the ground ON each stance foot (from the
+        StancePlanner). Active while the MPC force is still ramping in: weight (1 - ramp)."""
+        self._f_push_w = np.asarray(f_world, dtype=float).reshape(4, 3).copy()
 
     def set_contact(self, flags) -> None:
         self._stance = [bool(f) for f in flags]
@@ -134,7 +140,7 @@ class LegController:
         else:
             n_st = max(1, sum(self._stance))
             f_static = np.array([0.0, 0.0, self.mass_kg * G / n_st])
-            f_w = (1.0 - self._force_ramp) * f_static + self._force_ramp * self._f_world[i]
+            f_w = (1.0 - self._force_ramp) * (f_static + self._f_push_w[i]) + self._force_ramp * self._f_world[i]
             F_ff = -(R_bw.T @ f_w)                   # the leg pushes the ground with -f
 
             # Nominal foot position in the body frame for the commanded pose (see nominal_foot_body_m);

@@ -115,7 +115,7 @@ def sim():
                         if not stepped and data.time - t_ready > 1.0:
                             stepped = core.step_once(0)      # FR, 3 cm forward
 
-                    core.step(dt)
+                    core.update(dt)
                     if data.time >= config.REST_S and (int(data.time * 20) != int((data.time - dt) * 20)):
                         f = core._f_world
                         print(f"t={data.time:.2f} ramp={lc._force_ramp:.2f} seq={core._seq}")
