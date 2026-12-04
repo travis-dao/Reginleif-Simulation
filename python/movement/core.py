@@ -101,7 +101,7 @@ class Core:
     def set_gait(self, name: str) -> None:
         self.sched.set_gait(name)
 
-    def step_once(self, leg: int = 0, step_xy_m=(0.04, 0.0), advance_xy_m=(0.02, 0.0),
+    def step_once(self, leg: int = 0, step_xy_m=(0.18, 0.0), advance_xy_m=(0.02, 0.0),
                   swing_time_s: float = 0.3, lead_s: float = 0.2, tail_s: float = 0.1) -> bool:
         """Take ONE step with `leg` (0..3 = FL FR BR BL), no weight pre-shift.
 

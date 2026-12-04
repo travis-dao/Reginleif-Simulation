@@ -21,7 +21,7 @@ import numpy as np
 
 @dataclass
 class SwingConfig:
-    step_height_m: float = 0.04      # peak foot clearance above the straight start->end line
+    step_height_m: float = 0.05      # peak foot clearance above the straight start->end line
     max_step_m: float = 0.15         # max horizontal distance of the target from the nominal hip foot
     k_raibert_s: float = 0.03        # velocity-error foot placement gain [s]
 
