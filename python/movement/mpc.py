@@ -333,34 +333,3 @@ class MPC:
         self.U_prev = self.U_sol.copy()
         res.solve_time_ms = (time.perf_counter() - t0) * 1000.0
         return res
-
-
-# ----------------------------------------------------------------------------
-# demo: robot standing still on four feet
-# ----------------------------------------------------------------------------
-if __name__ == "__main__":
-    cfg = MPCConfig(horizon=10, dt=0.03, mass=12.0,
-                    I_body=np.diag([0.07, 0.26, 0.242]),
-                    Q_diag=np.array([5, 5, 10, 1, 1, 50, 1, 1, 1, 1, 1, 1, 0.0]))
-    mpc = MPC(cfg)
-
-    x0 = State(pos=np.array([0, 0, 0.3]))
-    x_ref = x0.to_vector()
-    feet = np.array([[0.2, 0.1, -0.3], [0.2, -0.1, -0.3], [-0.2, 0.1, -0.3], [-0.2, -0.1, -0.3]])
-
-    prob = MPCProblem(
-        x0=x0,
-        x_ref=[x_ref.copy() for _ in range(cfg.horizon)],
-        foot_rel_pos=[feet for _ in range(cfg.horizon)],
-        contact=[[True] * NUM_LEGS for _ in range(cfg.horizon)],
-    )
-    r = mpc.solve(prob)
-    print("success:", r.success, f"({r.solve_time_ms:.2f} ms)")
-    print("foot forces:\n", np.round(r.u0.foot_ground_force, 2))
-    print("sum fz:", r.u0.foot_ground_force[:, 2].sum(), "expected ~", 12 * 9.81)
-
-    # trot-like: swing diagonal pair
-    prob.contact = [[True, False, False, True] for _ in range(cfg.horizon)]
-    r = mpc.solve(prob)
-    print("\ntrot stance:", r.success, f"({r.solve_time_ms:.2f} ms)")
-    print(np.round(r.u0.foot_ground_force, 2))

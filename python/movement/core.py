@@ -182,10 +182,6 @@ class Core:
         R = rot_from_rpy(np.array([s0.roll, s0.pitch, s0.yaw]))
         return np.array([s0.pos + R @ _v_m(p) for p in self.lc.foot_positions_body()])
 
-    def stance_anchor_drift(self) -> float:
-        """[m] how far any stance foot has moved from where it touched down (log this)."""
-        return self.swing.anchor_drift(self._foot_world(self.state), self.sched.stance)
-
     # ------------------------------------------------------------------
     def update(self, dt_s: float) -> Optional[MPCResult]:
         """MPC tick; solves from the latest estimate() every solve_period, and immediately on any
@@ -238,7 +234,7 @@ class Core:
     def _plan_swing(self, i: int, foot_w: np.ndarray, s0: State, T_sw: float, T_st: float,
                     announce: bool = False) -> None:
         """Plan leg i's swing (start, Raibert target, ground z). With announce=True the leg is
-        still in stance: only the target is stored (swing stays inactive, anchor kept) so the MPC
+        still in stance: only the target is stored (swing stays inactive) so the MPC
         can see the landing; the real plan is redone at liftoff."""
         yaw = s0.yaw if self.yaw_des is None else self.yaw_des
         Rz2 = rot_z(yaw)[:2, :2]
@@ -253,10 +249,8 @@ class Core:
         hip_xy = com_pred + Rz2 @ (self.lc.nominal_foot_body_m(i)[:2] + self._extra_step[i])
 
         if announce:
-            anchor = self.swing.anchor[i].copy()
             self.swing.begin(i, foot_w[i], hip_xy, s0.linear_vel[:2], z_g, T_sw, T_st)
             self.swing.active[i] = False
-            self.swing.anchor[i] = anchor
         else:
             self.swing.begin(i, foot_w[i], hip_xy, s0.linear_vel[:2], z_g, T_sw, T_st)
         self._planned[i] = True
@@ -265,10 +259,9 @@ class Core:
         sch, s0 = self.sched, self.state
         foot_w = self._foot_world(s0)
 
-        for i in np.flatnonzero(sch.touchdown):          # latch the new anchor
-            self.swing.end(i, foot_w[i])
+        for i in np.flatnonzero(sch.touchdown):          # swing finished
+            self.swing.end(i)
             self._planned[i] = False
-        self.swing.latch_missing(foot_w, sch.stance)
 
         if sch.liftoff.any():                            # (re)plan the swing once, at liftoff
             g = sch.gait

@@ -116,19 +116,3 @@ class StancePlanner:
             if stance[i]:
                 f[i, :2] = fxy
         return f
-
-
-if __name__ == "__main__":
-    sp = StancePlanner()
-    sp.begin(np.array([0.10, 0.0]), 0.2, 0.3, 0.1)
-    print("expected displacement", 0.10 * (0.1 + 0.3 + 0.05))
-    for t in (0.0, 0.1, 0.2, 0.35, 0.5, 0.55, 0.6):
-        p, v, a = sp.profile(t)
-        print(f"t={t:.2f} pos={p[0]:.4f} vel={v[0]:.4f} acc={a[0]:.4f}")
-    sp.t = 0.1
-    print("push f_x per foot @0.1s:", sp.push_forces(np.ones(4, bool), 12.0)[:, 0])
-    ds = 1e-6   # finite-difference checks, one sample in each phase
-    for t in (0.1, 0.35, 0.55):
-        fd_v = (sp.profile(t + ds)[0] - sp.profile(t - ds)[0]) / (2 * ds)
-        fd_a = (sp.profile(t + ds)[1] - sp.profile(t - ds)[1]) / (2 * ds)
-        print(f"t={t}: |v-fd|={np.linalg.norm(sp.profile(t)[1]-fd_v):.1e} |a-fd|={np.linalg.norm(sp.profile(t)[2]-fd_a):.1e}")
