@@ -1,5 +1,5 @@
 import warnings
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum, auto
 
@@ -18,15 +18,28 @@ def _wrap(a: float) -> float: return (a + np.pi) % (2 * np.pi) - np.pi
 
 class Mode(Enum):
     STAND = auto()
-    LEAD = auto()
+    PUSH = auto()
     WALK = auto()
-    TAIL = auto()
+    TAIL = auto()      # not implemented yet: WALK goes straight back to STAND once the feet are down
 
 
 class Core:
     """Holds x/y/yaw/height/roll/pitch with the MPC; the ContactScheduler decides which feet are
     in stance (that mask goes into the MPC and the estimator) and the SwingPlanner moves the
-    swing feet. Stance feet are never commanded by the swing code."""
+    swing feet. Stance feet are never commanded by the swing code.
+
+    Walking (command with set_velocity, heading-frame xy velocity):
+        STAND : all feet down, CoM held.
+        PUSH  : entered from STAND when a nonzero velocity is commanded. All four feet stay down
+                for push_s while the StancePlanner ramps the CoM velocity 0 -> v (min-jerk), so the
+                stance legs push back. The MPC contact horizon already shows the first swing of the
+                walk gait (shifted by the time left in the push), so it unloads that foot and loads
+                the others ahead of time.
+        WALK  : the ContactScheduler runs the "walk" gait; the CoM reference velocity slews toward
+                the command (walk_acc_mps2) and the swing feet land at Raibert targets.
+        (TAIL : not implemented.) A zero command asks the scheduler to stop: swings in progress
+                finish, then the mode returns to STAND and the CoM is held where the reference is.
+    """
 
     def __init__(
         self,
@@ -44,6 +57,11 @@ class Core:
         scheduler: Optional[ContactScheduler] = None,
         swing_cfg: Optional[SwingConfig] = None,
         stance_cfg: Optional[StanceConfig] = None,
+        push_s: float = 0.2,                  # STAND -> WALK ramp duration
+        walk_acc_mps2: float = 0.5,           # CoM reference acceleration limit while walking
+        vel_limit_mps: float = 0.3,           # clamp on the commanded speed
+        walk_gait: str = "walk",
+        period_range_s: Tuple[float, float] = (0.5, 5.0),   # gait period limits (fast, slow)
     ):
         self.mpc = mpc
         self.lc = leg_ctrl
@@ -85,19 +103,21 @@ class Core:
         self.state: State = self.estimator.state
         self.mode = Mode.STAND
 
-        # single-step sequence (the MPC reference moves the body forward while the leg steps)
-        # idle -> lead (announced to the scheduler/MPC, all four feet still down)
-        #      -> swing (scheduler liftoff) -> tail (after touchdown) -> idle
-        self._seq = "idle"
-        self._seq_t = 0.0
-        self._seq_leg = 0
-        self._base_xy: Optional[np.ndarray] = None   # hold xy without any step displacement
-        self._lead_s = 0.1
-        self._step_T_st: Optional[float] = None      # Raibert stance time of the current step
-        self._swing_time = 0.3
-        self._extra_step = np.zeros((NUM_LEGS, 2))   # step offset (heading frame) of the stepping leg
+        # walking
+        self.vel_cmd = np.zeros(2)                   # commanded velocity, heading frame [m/s]
+        self.vel_limit = float(vel_limit_mps)
+        self._v_eps = 1e-3                           # |cmd| below this counts as "stop"
+        self._push_s = float(push_s)
+        self._walk_acc = float(walk_acc_mps2)
+        self._walk_gait = walk_gait
+        self._period_range = (float(period_range_s[0]), float(period_range_s[1]))
+        self._base_xy: Optional[np.ndarray] = None   # CoM reference at the start of PUSH
+        self._ref_xy = np.zeros(2)                   # WALK: CoM reference position (world)
+        self._v_ref = np.zeros(2)                    # WALK: CoM reference velocity (world)
         # legs whose landing target is already planned (announced or swinging); cleared at touchdown
         self._planned = np.zeros(NUM_LEGS, dtype=bool)
+        # world position each foot was planted at (touchdown, or the start of the walk)
+        self._anchor_w = np.zeros((NUM_LEGS, 3))
 
     # ------------------------------------------------------------------
     def set_height(self, z_m: float) -> None:
@@ -107,64 +127,19 @@ class Core:
         self.roll_cmd = float(np.clip(roll_rad, -self.att_limit, self.att_limit))
         self.pitch_cmd = float(np.clip(pitch_rad, -self.att_limit, self.att_limit))
 
-    def set_gait(self, name: str) -> None:
-        self.sched.set_gait(name)
-
-    def step_once(self, leg: int = 0, vel_xy_mps=(0.1, 0.0), step_xy_m=None,
-                  swing_time_s: float = 0.3, lead_s: float = 0.2, tail_s: float = 0.1,
-                  stance_time_s: Optional[float] = None) -> bool:
-        """Take ONE step with `leg` (0..3 = FL FR BR BL), no weight pre-shift.
-
-        The body is driven at the COMMAND VELOCITY vel_xy_mps (heading frame): the MPC reference
-        velocity ramps 0 -> v over lead_s, holds v during the swing and ramps back to 0 over tail_s,
-        so the stance feet push back exactly as they would in a walk (StancePlanner). The net body
-        advance is v * (lead/2 + swing + tail/2).
-
-        The step is announced to the scheduler immediately: the leg stays in stance for lead_s,
-        but the MPC contact horizon already shows it leaving (and landing at its planned target),
-        so the MPC unloads it and loads the other three ahead of time. The swing foot lands at the
-        Raibert target for that velocity (hip at touchdown + v * T_stance / 2); stance_time_s is the
-        T_stance used there (default: the current gait's duty * period). step_xy_m optionally adds
-        an extra heading-frame offset on top. Afterwards the body stays at the advanced position
-        and every foot's nominal is consistent with where it stands.
-        Returns False if busy / not on four feet."""
-        if self._seq != "idle" or self.sched.gait.name != "stand" or not self.sched.stance.all():
-            return False
-        leg = int(leg)
-        if not self.sched.step_once(leg, swing_time_s, delay_s=lead_s):
-            return False
-
-        horizon_s = self.mpc.N * self.mpc.cfg.dt
-        if horizon_s < lead_s + swing_time_s:
-            warnings.warn(f"MPC horizon {horizon_s:.2f}s < lead+swing {lead_s + swing_time_s:.2f}s: "
-                          "the MPC will not see the landing")
-
-        s0 = self.state
-        if self._hold_xy is None:
-            self._hold_xy = s0.pos[:2].copy()
-        yaw = s0.yaw if self.yaw_des is None else self.yaw_des
-        Rz2 = rot_z(yaw)[:2, :2]
-        self._base_xy = self._hold_xy - self.stance.shift
-        self._lead_s, self._swing_time = float(lead_s), float(swing_time_s)
-        self._step_T_st = stance_time_s
-        v_w = Rz2 @ np.asarray(vel_xy_mps, dtype=float)
-        self.swing.vel_cmd = v_w.copy()               # Raibert foot placement follows the command
-        self.stance.begin(v_w, lead_s, swing_time_s, tail_s)
-        self._extra_step[:] = 0.0
-        if step_xy_m is not None:
-            self._extra_step[leg] = np.asarray(step_xy_m, dtype=float)
-        self._seq_leg, self._seq, self._seq_t = leg, "lead", 0.0
-
-        # plan the landing target now so the MPC horizon can use it during the lead
-        T_st = stance_time_s if stance_time_s else self.sched.gait.duty * self.sched.gait.period_s
-        self._plan_swing(leg, self._foot_world(s0), s0, self._swing_time, T_st, announce=True)
-
-        self._t_since = 1e9                       # solve on the next tick: announce the step to the MPC
-        return True
+    def set_velocity(self, vel_xy_mps) -> None:
+        """Command a body velocity (heading frame: x forward, y left) in m/s.
+        Nonzero from STAND starts PUSH -> WALK (once the MPC force ramp has finished);
+        zero while walking stops the gait and returns to STAND. Speed is clamped to vel_limit."""
+        v = np.asarray(vel_xy_mps, dtype=float).reshape(2).copy()
+        n = float(np.linalg.norm(v))
+        if n > self.vel_limit:
+            v *= self.vel_limit / n
+        self.vel_cmd = v
 
     @property
-    def step_done(self) -> bool:
-        return self._seq == "idle"
+    def moving(self) -> bool:
+        return float(np.linalg.norm(self.vel_cmd)) > self._v_eps
 
     def reset(self, p0: np.ndarray, v0: np.ndarray, imu: ImuData) -> None:
         self.estimator.reset(p0, v0, imu)
@@ -185,15 +160,18 @@ class Core:
     # ------------------------------------------------------------------
     def update(self, dt_s: float) -> Optional[MPCResult]:
         """MPC tick; solves from the latest estimate() every solve_period, and immediately on any
-        contact change (liftoff / touchdown) or step announcement."""
+        contact change (liftoff / touchdown)."""
         self._t_since += dt_s
         self._t_engaged += dt_s
+
+        # mode machine first, so a gait started at the end of PUSH lifts its first foot this tick
+        self._update_mode(dt_s)
 
         # contact state + swing references every tick
         self.sched.update(dt_s)
         self.lc.set_contact(self.sched.stance)
-        self._update_sequence(dt_s)
         self._update_swing()
+        self._update_stance_legs()
 
         self._update_orientation(dt_s)
 
@@ -210,7 +188,8 @@ class Core:
         self.yaw_des = s0.yaw + _wrap(self.yaw_des - s0.yaw)
 
         x_ref = self._reference(s0)
-        contact = self.sched.contact_horizon(self.mpc.N, self.mpc.cfg.dt)
+        contact = self._contact_horizon()
+        self._announce_targets(s0, contact)
         feet = self._foot_rel_pos(s0, x_ref, contact)
 
         res = self.mpc.solve(MPCProblem(x0=s0, x_ref=x_ref, foot_rel_pos=feet, contact=contact))
@@ -230,78 +209,139 @@ class Core:
         self.pitch_ref += float(np.clip(self.pitch_cmd - self.pitch_ref, -da, da))
         self.lc.set_attitude(self.roll_ref, self.pitch_ref)
 
-    # ------------------------------------------------------------------
-    def _plan_swing(self, i: int, foot_w: np.ndarray, s0: State, T_sw: float, T_st: float,
-                    announce: bool = False) -> None:
-        """Plan leg i's swing (start, Raibert target, ground z). With announce=True the leg is
-        still in stance: only the target is stored (swing stays inactive) so the MPC
-        can see the landing; the real plan is redone at liftoff."""
-        yaw = s0.yaw if self.yaw_des is None else self.yaw_des
-        Rz2 = rot_z(yaw)[:2, :2]
-        # hip at touchdown: the un-shifted base position (step sequence) or the predicted CoM
-        if self._base_xy is not None and self._seq != "idle":
-            t_td = self._seq_t + T_sw + (self._lead_s if announce else 0.0)   # time of touchdown
-            com_pred = self._base_xy + self.stance.profile(t_td)[0]
+    # ------------------------------------------------------------------ mode machine
+    def _v_goal_w(self) -> np.ndarray:
+        """Commanded velocity in the world frame (zero when stopped)."""
+        if not self.moving:
+            return np.zeros(2)
+        yaw = self.state.yaw if self.yaw_des is None else self.yaw_des
+        return rot_z(yaw)[:2, :2] @ self.vel_cmd
+
+    def _update_mode(self, dt: float) -> None:
+        v_goal = self._v_goal_w()
+        sch = self.sched
+
+        if self.mode == Mode.STAND:
+            ready = (self._t_engaged >= self.ramp_s and self.yaw_des is not None
+                     and self._hold_xy is not None and sch.gait.name == "stand"
+                     and not sch.is_stopping and sch.stance.all())
+            if self.moving and ready:
+                self._begin_push(v_goal)
+
+        elif self.mode == Mode.PUSH:
+            self.stance.update(dt)                       # CoM advance: stance feet push back
+            self._hold_xy = self._base_xy + self.stance.shift
+            if self.stance.t >= self._push_s:
+                self._end_push()
+
+        elif self.mode == Mode.WALK:
+            # slew the reference velocity toward the command and integrate the reference position
+            dv = v_goal - self._v_ref
+            n = float(np.linalg.norm(dv))
+            step = self._walk_acc * dt
+            self._v_ref = v_goal.copy() if n <= step else self._v_ref + dv / n * step
+            self._ref_xy = self._ref_xy + self._v_ref * dt
+            self._hold_xy = self._ref_xy.copy()
+
+            if self.moving:                              # gait speed follows the command (latched at phase wrap)
+                sch.set_period(self._gait_period())
+            if self.moving and sch.is_stopping:          # new command while stopping: keep walking
+                sch.set_gait(self._walk_gait)
+            elif not self.moving and not sch.is_stopping and sch.gait.name != "stand":
+                sch.set_gait("stand")                    # swings finish, then the scheduler -> stand
+            # TODO(TAIL): ramp down / settle before returning to STAND
+            if sch.gait.name == "stand" and sch.stance.all():
+                self._v_ref = np.zeros(2)
+                self.mode = Mode.STAND
+
+        # foot placement follows the command while a walk is on (or about to start)
+        self.swing.vel_cmd = v_goal.copy() if self.mode in (Mode.PUSH, Mode.WALK) else np.zeros(2)
+
+    def _gait_period(self) -> float:
+        """Walk-gait period for the commanded speed. A foot is in stance for T_st = duty*period
+        and the body moves v*T_st over that time, so a nominal stride of step_length_m needs
+        T_st = step_length / |v|: faster command -> shorter period. Clamped to period_range_s (if
+        clamped the stride becomes v*T_st, which Raibert foot placement follows automatically)."""
+        g = self.sched.gaits[self._walk_gait]
+        speed = float(np.linalg.norm(self._v_goal_w()))
+        if speed < self._v_eps:
+            return self.sched.period_s if self.sched.gait.name == self._walk_gait else g.period_s
+        return float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self._period_range))
+
+    def _walk_period(self) -> float:
+        """Period the MPC preview / announced swings should assume."""
+        return self.sched.period_s if self.sched.gait.name == self._walk_gait else self._gait_period()
+
+    def _begin_push(self, v_w: np.ndarray) -> None:
+        g = self.sched.gaits[self._walk_gait]
+        T_swing = (1.0 - g.duty) * self._gait_period()
+        horizon_s = self.mpc.N * self.mpc.cfg.dt
+        if horizon_s < self._push_s + T_swing:
+            warnings.warn(f"MPC horizon {horizon_s:.2f}s < push+swing "
+                          f"{self._push_s + T_swing:.2f}s: "
+                          "the MPC will not see the first landing")
+        self.stance.shift = np.zeros(2)                  # reference is measured from the hold point
+        self._base_xy = self._hold_xy.copy()
+        # long hold: PUSH ends on its own clock (push_s), the ramp-down part is never used
+        self.stance.begin(v_w, self._push_s, 10.0, 1e-3)
+        self._planned[:] = False
+        self.mode = Mode.PUSH
+
+    def _end_push(self) -> None:
+        """Hand the CoM reference from the StancePlanner ramp to the walking reference and start
+        the gait (first liftoff happens in this tick's scheduler update)."""
+        pos, vel, _ = self.stance.profile(self.stance.t)
+        self._ref_xy = self._base_xy + pos
+        self._v_ref = vel.copy()
+        self._hold_xy = self._ref_xy.copy()
+        self.stance.active = False
+        self.stance.v_cmd = np.zeros(2)
+        self.stance.shift = np.zeros(2)
+        self._anchor_w = self._foot_world(self.state)
+        self.sched.set_period(self._gait_period())
+        self.sched.set_gait(self._walk_gait)
+        self.mode = Mode.WALK
+
+    def _update_stance_legs(self) -> None:
+        """Stance-leg nominal shift + feed-forward push (PUSH only; in WALK the MPC force has the
+        full ramp and the stance nominal is not used)."""
+        if self.mode == Mode.PUSH:
+            self.lc.set_com_shift(self.stance.shift)
+            self.lc.set_stance_push(self.stance.push_forces(self.sched.stance, self.mpc.cfg.mass))
         else:
-            com_pred = s0.pos[:2] + s0.linear_vel[:2] * T_sw
-        others = [j for j in np.flatnonzero(self.sched.stance) if j != i]
-        z_g = float(foot_w[others, 2].mean()) if others else float(foot_w[i, 2])
-        hip_xy = com_pred + Rz2 @ (self.lc.nominal_foot_body_m(i)[:2] + self._extra_step[i])
-
-        if announce:
-            self.swing.begin(i, foot_w[i], hip_xy, s0.linear_vel[:2], z_g, T_sw, T_st)
-            self.swing.active[i] = False
+            self.lc.set_com_shift(np.zeros(2))
+            self.lc.set_stance_push(np.zeros((NUM_LEGS, 3)))
+        if self.mode == Mode.WALK:
+            self.lc.set_walk_ref(self._ref_xy, self._v_ref, self._anchor_w)
         else:
-            self.swing.begin(i, foot_w[i], hip_xy, s0.linear_vel[:2], z_g, T_sw, T_st)
-        self._planned[i] = True
+            self.lc.clear_walk_ref()
 
-    def _update_swing(self) -> None:
-        sch, s0 = self.sched, self.state
-        foot_w = self._foot_world(s0)
+    # ------------------------------------------------------------------ CoM reference
+    @staticmethod
+    def _extrap(p: np.ndarray, v: np.ndarray, v_goal: np.ndarray, acc: float, t: float):
+        """Position/velocity t seconds ahead when velocity slews from v to v_goal at acc."""
+        dv = v_goal - v
+        n = float(np.linalg.norm(dv))
+        if n < 1e-9:
+            return p + v * t, v.copy()
+        u, tr = dv / n, n / acc
+        if t <= tr:
+            return p + v * t + 0.5 * acc * t * t * u, v + acc * t * u
+        pr = p + v * tr + 0.5 * acc * tr * tr * u
+        return pr + v_goal * (t - tr), v_goal.copy()
 
-        for i in np.flatnonzero(sch.touchdown):          # swing finished
-            self.swing.end(i)
-            self._planned[i] = False
-
-        if sch.liftoff.any():                            # (re)plan the swing once, at liftoff
-            g = sch.gait
-            T_sw, T_st = sch.swing_time_s, g.duty * g.period_s
-            if self._seq != "idle" and self._step_T_st:
-                T_st = self._step_T_st
-            for i in np.flatnonzero(sch.liftoff):
-                self._plan_swing(int(i), foot_w, s0, T_sw, T_st)
-
-        p_ref, v_ref = foot_w.copy(), np.zeros((NUM_LEGS, 3))
-        prog = sch.swing_progress()
-        for i in np.flatnonzero(~sch.stance):
-            if self.swing.active[i]:
-                p_ref[i], v_ref[i] = self.swing.sample(i, prog[i])
-        self.lc.set_swing_refs(p_ref, v_ref)             # only used for legs that are in swing
-
-    def _update_sequence(self, dt: float) -> None:
-        if self._seq == "idle":
-            return
-        self._seq_t += dt
-        self.stance.update(dt)                           # CoM advance: stance feet push back
-        if self._seq == "lead":
-            if self.sched.liftoff[self._seq_leg]:        # scheduler releases the foot after lead_s
-                self._seq = "swing"
-        elif self._seq == "swing":
-            if self.sched.touchdown[self._seq_leg]:      # planted: its new nominal is where it landed
-                i = self._seq_leg
-                yaw = self.state.yaw if self.yaw_des is None else self.yaw_des
-                new_nom = rot_z(yaw)[:2, :2].T @ (self.swing.target[i, :2] - self._base_xy)
-                self.lc.nom_offset_xy[i] += new_nom - self.lc.nominal_foot_body_m(i)[:2]
-                self._extra_step[i] = 0.0
-                self._seq = "tail"
-        elif self._seq == "tail":
-            if self.stance.done:
-                self.stance.finish()
-                self.swing.vel_cmd = np.zeros(2)
-                self._seq = "idle"
-        self._hold_xy = self._base_xy + self.stance.shift
-        self.lc.set_com_shift(self.stance.shift)         # stance nominals follow the moving body
-        self.lc.set_stance_push(self.stance.push_forces(self.sched.stance, self.mpc.cfg.mass))
+    def _com_ref(self, t_ahead: float) -> Tuple[np.ndarray, np.ndarray]:
+        """CoM reference (world xy position, velocity) t_ahead seconds from now."""
+        if self.mode == Mode.PUSH:
+            t = self.stance.t + t_ahead
+            if t <= self._push_s:
+                pos, vel, _ = self.stance.profile(t)
+                return self._base_xy + pos, vel
+            pos, vel, _ = self.stance.profile(self._push_s)
+            return self._extrap(self._base_xy + pos, vel, self._v_goal_w(), self._walk_acc, t - self._push_s)
+        if self.mode == Mode.WALK:
+            return self._extrap(self._ref_xy, self._v_ref, self._v_goal_w(), self._walk_acc, t_ahead)
+        return self._hold_xy.copy(), np.zeros(2)
 
     def _reference(self, s0: State) -> List[np.ndarray]:
         out = []
@@ -310,20 +350,101 @@ class Core:
             x[0] = self.roll_ref
             x[1] = self.pitch_ref
             x[2] = self.yaw_des
-            x[3:5] = self._hold_xy
             x[5] = self.z_ref
             x[12] = s0.g
-            if self._seq != "idle":                  # moving CoM reference: position + velocity
-                pos, vel, _ = self.stance.profile(self._seq_t + (k + 1) * self.mpc.cfg.dt)
-                x[3:5] = self._base_xy + pos
-                x[9:11] = vel
+            pos, vel = self._com_ref((k + 1) * self.mpc.cfg.dt)
+            x[3:5] = pos
+            x[9:11] = vel
             out.append(x)
         return out
+
+    # ------------------------------------------------------------------ contacts / feet
+    def _contact_horizon(self) -> List[List[bool]]:
+        """MPC contact mask. In PUSH the scheduler is still in stand, so the walk gait is
+        previewed here: all stance for the time left in the push, then the gait from phase 0."""
+        N, dt = self.mpc.N, self.mpc.cfg.dt
+        if self.mode != Mode.PUSH:
+            return self.sched.contact_horizon(N, dt)
+        g = self.sched.gaits[self._walk_gait]
+        period = self._walk_period()
+        off = np.asarray(g.offsets)
+        t_rem = max(0.0, self._push_s - self.stance.t)
+        out = []
+        for k in range(N):
+            tau = k * dt
+            if tau < t_rem:
+                out.append([True] * NUM_LEGS)
+            else:
+                st = (((tau - t_rem) / period + off) % 1.0) < g.duty
+                out.append([bool(s) for s in st])
+        return out
+
+    def _plan_swing(self, i: int, foot_w: np.ndarray, s0: State, T_sw: float, T_st: float,
+                    t_td: float, announce: bool = False) -> None:
+        """Plan leg i's swing (start, Raibert target, ground z). t_td = time until touchdown. With
+        announce=True the leg is still in stance: only the target is stored (swing stays inactive)
+        so the MPC can see the landing; the real plan is redone at liftoff."""
+        yaw = s0.yaw if self.yaw_des is None else self.yaw_des
+        Rz2 = rot_z(yaw)[:2, :2]
+        if self.mode in (Mode.PUSH, Mode.WALK):
+            com_pred = self._com_ref(t_td)[0]            # hip at touchdown: predicted CoM reference
+        else:
+            com_pred = s0.pos[:2] + s0.linear_vel[:2] * t_td
+        others = [j for j in np.flatnonzero(self.sched.stance) if j != i]
+        z_g = float(foot_w[others, 2].mean()) if others else float(foot_w[i, 2])
+        hip_xy = com_pred + Rz2 @ self.lc.nominal_foot_body_m(i)[:2]
+
+        self.swing.begin(i, foot_w[i], hip_xy, s0.linear_vel[:2], z_g, T_sw, T_st)
+        if announce:
+            self.swing.active[i] = False
+        self._planned[i] = True
+
+    def _announce_targets(self, s0: State, contact: List[List[bool]]) -> None:
+        """For every leg that is down now but will swing and land inside the MPC horizon (this
+        includes the push, when the foot is still down), store its landing target. Re-done every
+        solve so it follows the current command."""
+        g = self.sched.gaits[self._walk_gait]
+        period = self._walk_period()
+        T_sw, T_st = (1.0 - g.duty) * period, g.duty * period
+        dt = self.mpc.cfg.dt
+        foot_w = self._foot_world(s0)
+        for i in range(NUM_LEGS):
+            if not self.sched.stance[i]:                 # already swinging: planned at liftoff
+                continue
+            left = False
+            for k in range(self.mpc.N):
+                if not contact[k][i]:
+                    left = True
+                elif left:
+                    self._plan_swing(i, foot_w, s0, T_sw, T_st, t_td=k * dt, announce=True)
+                    break
+
+    def _update_swing(self) -> None:
+        sch, s0 = self.sched, self.state
+        foot_w = self._foot_world(s0)
+
+        for i in np.flatnonzero(sch.touchdown):          # swing finished
+            self.swing.end(i)
+            self._planned[i] = False
+            self._anchor_w[i] = foot_w[i]
+
+        if sch.liftoff.any():                            # (re)plan the swing once, at liftoff
+            g = sch.gait
+            T_sw, T_st = sch.swing_time_s, g.duty * sch.period_s
+            for i in np.flatnonzero(sch.liftoff):
+                self._plan_swing(int(i), foot_w, s0, T_sw, T_st, t_td=T_sw)
+
+        p_ref, v_ref = foot_w.copy(), np.zeros((NUM_LEGS, 3))
+        prog = sch.swing_progress()
+        for i in np.flatnonzero(~sch.stance):
+            if self.swing.active[i]:
+                p_ref[i], v_ref[i] = self.swing.sample(i, prog[i])
+        self.lc.set_swing_refs(p_ref, v_ref)             # only used for legs that are in swing
 
     def _foot_rel_pos(self, s0: State, x_ref: List[np.ndarray], contact: List[List[bool]]) -> List[np.ndarray]:
         """Stance feet: measured world position (true lever arms). A planned foot that is (or will
         be) in the air at some earlier horizon step and is in stance again at step k lands at its
-        planned swing target. This also covers the lead phase, when the foot is still down."""
+        planned swing target. This also covers the push phase, when the foot is still down."""
         world = self._foot_world(s0)
         out = []
         left_ground = [False] * NUM_LEGS

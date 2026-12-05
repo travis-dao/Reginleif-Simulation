@@ -40,8 +40,9 @@ class LegController:
 
         self.kp_hold = 300.0                 # N/m   Cartesian stiffness toward the nominal foot position
         self.kd_hold = 5.0                   # N s/m
-        self.kp_swing = 300.0                # N/m   swing foot tracking (tune up if the foot lags)
+        self.kp_swing = 500.0                # N/m   swing foot tracking (tune up if the foot lags)
         self.kd_swing = 5.0                  # N s/m
+        self.kp_walk = 100.0                 # N/m   walking stance: foot anchored in the world, tracked vs the CoM reference
         self.kd_joint = 0.05                 # Nm s/rad
         self.tau_max_nm = 6.0
         self.gravity_comp = True             # data.qfrc_bias (sim only; model it on hardware)
@@ -55,6 +56,7 @@ class LegController:
         self._com_shift_w = np.zeros(2)      # commanded CoM shift from the base hold position, world xy
         self._swing_p_w = np.zeros((4, 3))   # swing foot reference, world frame [m]
         self._swing_v_w = np.zeros((4, 3))   # [m/s]
+        self._walk_ref = None                # (com_ref_xy, com_ref_vel_xy, anchors_w) while walking, else None
 
         self._foot_lf = [FK.solve_servo(i, self.driver.get_angles(i), BODY_COXA_X_MM,
                                         FEMUR_LENGTH_MM, TIBIA_LENGTH_MM) for i in range(4)]
@@ -79,6 +81,17 @@ class LegController:
         """Feed-forward push (4,3), world frame, force of the ground ON each stance foot (from the
         StancePlanner). Active while the MPC force is still ramping in: weight (1 - ramp)."""
         self._f_push_w = np.asarray(f_world, dtype=float).reshape(4, 3).copy()
+
+    def set_walk_ref(self, com_ref_xy, com_ref_vel_xy, anchors_w) -> None:
+        """Walking: CoM reference (world xy pos / vel) and the world position each stance foot was
+        planted at. The stance foot is held at anchor - com_ref (so it sweeps back at the commanded
+        velocity) and the damping term is taken about that sweep instead of about zero."""
+        self._walk_ref = (np.asarray(com_ref_xy, dtype=float).reshape(2).copy(),
+                          np.asarray(com_ref_vel_xy, dtype=float).reshape(2).copy(),
+                          np.asarray(anchors_w, dtype=float).reshape(4, 3).copy())
+
+    def clear_walk_ref(self) -> None:
+        self._walk_ref = None
 
     def set_contact(self, flags) -> None:
         self._stance = [bool(f) for f in flags]
@@ -149,6 +162,20 @@ class LegController:
             R_att = rot_from_rpy(np.array([self.roll_des, self.pitch_des, 0.0]))
             p_nom = R_att.T @ d
             F = F_ff + self.kp_hold * (p_nom - p) * (1.0 - self._force_ramp) - self.kd_hold * v
+            if self._walk_ref is not None:
+                # Walking: planted foot, body advancing -> in the body frame the foot should sweep
+                # back at the reference velocity. The plain damping above resists exactly that sweep,
+                # so replace it with damping about the sweep velocity, and add a soft position term
+                # (stiffer = legs push the body harder toward the CoM reference).
+                s = self._state
+                ref_xy, vref_xy, anchors = self._walk_ref
+                com_ref = np.array([ref_xy[0], ref_xy[1], s.pos[2]])
+                p_des = R_bw.T @ (anchors[i] - com_ref)
+                w_b = R_bw.T @ s.angular_vel
+                v_des = R_bw.T @ np.array([-vref_xy[0], -vref_xy[1], 0.0]) - np.cross(w_b, p_des)
+                e = p_des - p
+                e[2] = 0.0                              # height is the MPC's job
+                F = F_ff + self.kp_walk * e + self.kd_hold * (v_des - v)
 
         tau = J.T @ F - self.kd_joint * qd
         if self.gravity_comp:

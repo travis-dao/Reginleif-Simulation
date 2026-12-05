@@ -1,4 +1,4 @@
-from .core import Core
+from .core import Core, Mode
 from .contact_scheduler import *
 from .imu import Imu, ImuData
 from .mpc import State, Input, MPCProblem, MPCResult, MPCConfig, MPC

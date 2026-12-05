@@ -3,6 +3,9 @@
 A swing is planned ONCE at liftoff:
     start   = measured foot position at liftoff
     target  = Raibert foot placement  (hip + v_cmd*T_stance/2 + k*(v - v_cmd)), clamped to max_step
+              The gait period is chosen so that T_stance = step_length / |v_cmd|, so the nominal
+              target is neutral + step_length/2 along the command and the stance foot sweeps from
+              there to neutral - step_length/2 in the body frame. The k term then trims the step.
     z_end   = mean z of the other stance feet (flat ground)
 and then sampled by swing progress s in [0, 1] (from ContactScheduler.swing_progress()):
     xy : minimum-jerk blend start -> target          (zero vel/acc at both ends)
@@ -20,7 +23,8 @@ import numpy as np
 @dataclass
 class SwingConfig:
     step_height_m: float = 0.05      # peak foot clearance above the straight start->end line
-    max_step_m: float = 0.15         # max horizontal distance of the target from the nominal hip foot
+    step_length_m: float = 0.10      # nominal stride (landing -> liftoff, body frame); sets the gait period
+    max_step_m: float = 0.12         # max horizontal distance of the target from the neutral foot
     k_raibert_s: float = 0.03        # velocity-error foot placement gain [s]
 
 

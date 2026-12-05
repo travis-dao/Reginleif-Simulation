@@ -20,6 +20,10 @@ Outputs used by the rest of the stack:
                            the push before the MPC force ramp has taken over (LegController blends it
                            out with the ramp; the MPC reference already contains the same motion).
 Swing legs are never touched here.
+
+During a walk each stance foot is planted at its landing target (neutral + step_length/2) and the
+body velocity carries it back to neutral - step_length/2 by liftoff; that sweep is a consequence of
+the CoM velocity and the gait period (T_stance = step_length / v), nothing is commanded here.
 """
 
 from dataclasses import dataclass

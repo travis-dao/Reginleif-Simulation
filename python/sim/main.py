@@ -22,6 +22,12 @@ LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
 SPHERE_R = 0.0163085
 START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + SPHERE_R + 0.002   # hip height + foot radius + 2 mm
 
+# walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
+# x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
+WALK_VEL = (0.2, 0.0)
+WALK_DELAY_S = 1.0
+WALK_TIME_S = 6.0
+
 
 def build():
     util.build_sim_xml(src=config.SRC, dst=config.DST, start_height=START_HEIGHT)
@@ -43,9 +49,9 @@ def build():
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
         # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
         # (overwritten by Q_HOLD in Core.__init__)
-        Q_diag=np.array([10, 10, 20,
+        Q_diag=np.array([10, 50, 20,
                          0, 10, 50,
-                         1, 1, 1,
+                         1, 10, 1,
                          50, 20, 5,
                          0]),
     ))
@@ -76,7 +82,8 @@ def sim():
     mpc_active = False
     z0 = 0.0
     t_ready = None
-    stepped = False
+    t_walk = None          # time the walk command was issued
+    walk_stopped = False
 
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
@@ -88,6 +95,7 @@ def sim():
                 s = core.estimate(dt, imu.read())
 
                 state_visualizer.update(
+                    mode=core.mode,
                     state=core.state,
                     z_des=core.z_ref,
                     f_world=lc._f_world,
@@ -109,16 +117,23 @@ def sim():
                         print(f"Base height: {data.xpos[body_id][2]:.3f} m")
 
                 if mpc_active:
-                    # height command: slow sine, starts when the MPC is fully ramped in
+                    # walk test: starts once the MPC is fully ramped in (Core also waits for this)
                     if lc._force_ramp >= 1.0:
                         t_ready = t_ready if t_ready is not None else data.time
-                        if not stepped and data.time - t_ready > 1.0:
-                            stepped = core.step_once(0)      # FR, 3 cm forward
+                        if t_walk is None and data.time - t_ready > WALK_DELAY_S:
+                            core.set_velocity(WALK_VEL)      # STAND -> LEAD -> WALK
+                            t_walk = data.time
+                            print(f"t={data.time:.2f} walk command {WALK_VEL}")
+                        elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
+                            core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
+                            walk_stopped = True
+                            print(f"t={data.time:.2f} stop command")
 
                     core.update(dt)
                     if data.time >= config.REST_S and (int(data.time * 20) != int((data.time - dt) * 20)):
                         f = core._f_world
-                        print(f"t={data.time:.2f} ramp={lc._force_ramp:.2f} seq={core._seq}")
+                        print(f"t={data.time:.2f} ramp={lc._force_ramp:.2f} mode={core.mode.name} "
+                              f"gait={core.sched.gait.name} stance={core.sched.stance.astype(int)}")
                         print("  sum fz", round(f[:, 2].sum(), 1), "mg", round(core.mpc.cfg.mass * 9.81, 1),
                               "| fx", np.round(f[:, 0], 1),
                               "| fy", np.round(f[:, 1], 1),
@@ -135,7 +150,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep * 5)
+                    time.sleep(sleep * (1 if core.mode == Mode.STAND else 5))
     finally:
         state_visualizer.close()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

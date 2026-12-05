@@ -9,12 +9,15 @@ and is in stance while lp_i < duty, in swing while lp_i >= duty.
 Convention: at phase 0 no leg may be *mid*-swing (a swing may start exactly at phase 0). Gaits
 are only ever started from "stand" (all feet down), so the start is always supported.
 
+Gait speed:  set_period(T)  changes the cycle period (faster / slower gait). The new period is
+latched at the next phase wrap (phase 0), where no leg is mid-swing, so swing durations never
+change under a swing in progress. Starting from stand applies it immediately.
+
 Switching gaits:  set_gait(name)
     stand -> X : starts immediately at phase 0.
     X -> stand : "stopping": legs in swing finish their swing, legs in stance do not lift off
                  again. Once all four feet are down the gait becomes "stand".
     X -> Y     : goes through stand (stop X, then start Y).
-    step_once  : from stand, swing one leg once and return to all-stance.
 
 Only "stand" and "walk" are defined: with a splayed stance, 2-foot gaits (trot/pace) leave a
 line of support, so they are intentionally left out. Add entries to GAITS if that changes.
@@ -45,7 +48,7 @@ GAITS: Dict[str, GaitParams] = {
     "stand": GaitParams("stand", 1.0, 1.0, (0.0, 0.0, 0.0, 0.0)),
     # swing order BL -> FR -> BR -> FL, one foot up at a time (3-foot support, no 2-foot gaits).
     # duty > 0.75 would add short 4-foot overlaps between consecutive swings.
-    "walk": GaitParams("walk", 0.80, 0.75, (0.0, 0.5, 0.25, 0.75)),
+    "walk": GaitParams("walk", 0.80, 0.75, (0.75, 0.25, 0.5, 0.0)),
 }
 
 
@@ -60,6 +63,8 @@ class ContactScheduler:
         self.touchdown = np.zeros(4, dtype=bool)
         self._stopping = False
         self._pending: Optional[str] = None
+        self._period = self.gait.period_s              # period in use [s]
+        self._period_cmd: Optional[float] = None       # requested period, latched at phase wrap
         self._shot: Optional[list] = None      # one-shot step: [leg, swing_time, elapsed]
         self._shot_T: Optional[float] = None
         if gait != "stand":
@@ -77,14 +82,13 @@ class ContactScheduler:
             self._stopping = True
             self._pending = None if name == "stand" else name
 
-    def step_once(self, leg: int, swing_time_s: float = 0.3, delay_s: float = 0.0) -> bool:
-        """One swing of `leg` from stand (all other feet stay down), then back to all-stance.
-        Returns False (and does nothing) unless the robot is in stand with all four feet down."""
-        if self.gait.name != "stand" or self._stopping or self._shot is not None or not self.stance.all():
-            return False
-        self._shot = [int(leg), float(swing_time_s), -float(delay_s)]
-        self._shot_T = float(swing_time_s)
-        return True
+    def set_period(self, period_s: float) -> None:
+        """Request a new cycle period for the walking gait (applied at the next phase wrap)."""
+        self._period_cmd = max(float(period_s), 1e-3)
+
+    @property
+    def period_s(self) -> float:
+        return self._period
 
     @property
     def busy(self) -> bool:
@@ -92,7 +96,7 @@ class ContactScheduler:
 
     @property
     def swing_time_s(self) -> float:
-        return self._shot_T if self._shot_T else (1.0 - self.gait.duty) * self.gait.period_s
+        return self._shot_T if self._shot_T else (1.0 - self.gait.duty) * self._period
 
     @property
     def is_stopping(self) -> bool:
@@ -101,7 +105,10 @@ class ContactScheduler:
     # ------------------------------------------------------------------ tick
     def update(self, dt: float) -> np.ndarray:
         g = self.gait
-        self.phase = (self.phase + dt / g.period_s) % 1.0
+        prev = self.phase
+        self.phase = (prev + dt / self._period) % 1.0
+        if self.phase < prev and self._period_cmd is not None and g.name != "stand":
+            self._period = self._period_cmd            # phase wrapped: no leg is mid-swing
         desired = self._desired(self.phase)
 
         if self._shot is not None:
@@ -129,6 +136,7 @@ class ContactScheduler:
             nxt = self._pending
             self._stopping, self._pending = False, None
             self.gait, self.phase = self.gaits["stand"], 0.0
+            self._period, self._period_cmd = self.gaits["stand"].period_s, None
             if nxt is not None:
                 self._start(nxt)
         return self.stance
@@ -156,11 +164,11 @@ class ContactScheduler:
                 stance[leg] = not swing
             elif self._stopping:
                 # a swing in progress ends at its window end; stance legs stay down
-                remaining = np.where(lp_now >= g.duty, (1.0 - lp_now) * g.period_s, 0.0)
+                remaining = np.where(lp_now >= g.duty, (1.0 - lp_now) * self._period, 0.0)
                 swing = (~self.stance) & (tau < remaining)
                 stance = ~swing
             else:
-                stance = ((self.phase + tau / g.period_s + off) % 1.0) < g.duty
+                stance = ((self.phase + tau / self._period + off) % 1.0) < g.duty
             out.append([bool(s) for s in stance])
         return out
 
@@ -172,6 +180,7 @@ class ContactScheduler:
     def _start(self, name: str) -> None:
         self.gait = self.gaits[name]
         self.phase = 0.0
+        self._period = self._period_cmd if self._period_cmd is not None else self.gait.period_s
         self._stopping, self._pending = False, None
         # state is all-stance here (we only start from stand); a swing starting exactly at
         # phase 0 shows up as a liftoff on the first update()
