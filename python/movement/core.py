@@ -550,9 +550,8 @@ class Core:
                     self._retries[i] += 1
                     self._plan_swing(i, foot_w, s0, c.retry_s, 0.0, t_td=c.retry_s)
                     self._td_state[i], self._t_retry[i] = TD.RETRY, 0.0
-                    if self.verbose_td:
-                        print(f"[td] leg {i}: no contact {c.timeout_s*1e3:.0f} ms after the scheduled "
-                              f"touchdown -> retry {self._retries[i]}/{c.max_retries}")
+                    # if self.verbose_td:
+                    #     print(f"[td] leg {i}: no contact {c.timeout_s*1e3:.0f} ms after the scheduled touchdown -> retry {self._retries[i]}/{c.max_retries}")
                 elif not self.fault:
                     self.fault = True
                     self.vel_cmd = np.zeros(2)
@@ -584,10 +583,10 @@ class Core:
             normal_force_n=float(self._fn[i]), retries=int(self._retries[i]),
             swing_err_rms_m=float(np.sqrt(self._err_sq[i] / n)), swing_err_max_m=float(self._err_max[i]))
         self.td_log.append(rec)
-        if self.verbose_td:
-            print(f"[td] leg {i}: sched {rec.t_sched_td:.3f}s  confirmed {rec.t_confirmed:.3f}s  "
-                  f"delay {rec.delay_s*1e3:+.0f} ms  F={rec.normal_force_n:.1f} N  retries={rec.retries}  "
-                  f"swing err rms/max={rec.swing_err_rms_m*1e3:.1f}/{rec.swing_err_max_m*1e3:.1f} mm")
+        # if self.verbose_td:
+        #     print(f"[td] leg {i}: sched {rec.t_sched_td:.3f}s  confirmed {rec.t_confirmed:.3f}s  "
+        #           f"delay {rec.delay_s*1e3:+.0f} ms  F={rec.normal_force_n:.1f} N  retries={rec.retries}  "
+        #           f"swing err rms/max={rec.swing_err_rms_m*1e3:.1f}/{rec.swing_err_max_m*1e3:.1f} mm")
 
     def _update_swing(self) -> None:
         sch, s0 = self.sched, self.state

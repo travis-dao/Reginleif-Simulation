@@ -108,6 +108,7 @@ def sim():
                         lc.z_neutral_m = z0                  # neutral foot pose <-> this body height
                         core.z_cmd = core.z_ref = z0
                         lc.set_height(z0)
+                        core.set_attitude(0.0, 0.1)
                         core.yaw_des = s.yaw
                         core._hold_xy = s.pos[:2].copy()
                         core._t_engaged = 0.0
@@ -150,7 +151,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep * (1 if core.mode == Mode.STAND else 5))
+                    time.sleep(sleep * (1 if core.mode == Mode.STAND else 1))
     finally:
         state_visualizer.close()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
