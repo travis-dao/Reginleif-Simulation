@@ -8,7 +8,7 @@ def draw_arrow(viewer: mujoco.viewer.Handle, model: mujoco.MjModel, data: mujoco
     scene = viewer.user_scn
     scene.ngeom = 0
 
-    FORCE_SCALE = 0.05  # meters per Newton
+    FORCE_SCALE = 0.02  # meters per Newton
     ARROW_RADIUS = 0.005
 
     colors = [

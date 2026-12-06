@@ -132,15 +132,15 @@ def sim():
                     core.update(dt)
                     if data.time >= config.REST_S and (int(data.time * 20) != int((data.time - dt) * 20)):
                         f = core._f_world
-                        print(f"t={data.time:.2f} ramp={lc._force_ramp:.2f} mode={core.mode.name} "
-                              f"gait={core.sched.gait.name} stance={core.sched.stance.astype(int)}")
-                        print("  sum fz", round(f[:, 2].sum(), 1), "mg", round(core.mpc.cfg.mass * 9.81, 1),
-                              "| fx", np.round(f[:, 0], 1),
-                              "| fy", np.round(f[:, 1], 1),
-                              "| fz", np.round(f[:, 2], 1),
-                              "| tau_raw max", round(float(np.abs(lc.last_tau_raw).max()), 2))
-                        print(f"  sum f_xy = <{round(f[:, 0].sum(), 2)}, {round(f[:, 1].sum(), 2)}>")
-                    # logger(core, data.time)
+                        # print(f"t={data.time:.2f} ramp={lc._force_ramp:.2f} mode={core.mode.name} "
+                        #       f"gait={core.sched.gait.name} stance={core.sched.stance.astype(int)}")
+                        # print("  sum fz", round(f[:, 2].sum(), 1), "mg", round(core.mpc.cfg.mass * 9.81, 1),
+                        #       "| fx", np.round(f[:, 0], 1),
+                        #       "| fy", np.round(f[:, 1], 1),
+                        #       "| fz", np.round(f[:, 2], 1),
+                        #       "| tau_raw max", round(float(np.abs(lc.last_tau_raw).max()), 2))
+                        # print(f"  sum f_xy = <{round(f[:, 0].sum(), 2)}, {round(f[:, 1].sum(), 2)}>")
+                    logger(core, data.time)
 
                 lc.update(dt, core.estimator.state)
 

@@ -42,7 +42,9 @@ class LegController:
         self.kd_hold = 5.0                   # N s/m
         self.kp_swing = 500.0                # N/m   swing foot tracking (tune up if the foot lags)
         self.kd_swing = 5.0                  # N s/m
-        self.kp_walk = 100.0                 # N/m   walking stance: foot anchored in the world, tracked vs the CoM reference
+        self.kp_walk = 300.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
+        self.kp_walk_z = 400.0               # N/m   walking stance z: legs hold the reference height / attitude
+        self.walk_err_max_m = 0.05           # per-axis clamp on the walking-stance position error
         self.kd_joint = 0.05                 # Nm s/rad
         self.tau_max_nm = 6.0
         self.gravity_comp = True             # data.qfrc_bias (sim only; model it on hardware)
@@ -165,17 +167,22 @@ class LegController:
             if self._walk_ref is not None:
                 # Walking: planted foot, body advancing -> in the body frame the foot should sweep
                 # back at the reference velocity. The plain damping above resists exactly that sweep,
-                # so replace it with damping about the sweep velocity, and add a soft position term
-                # (stiffer = legs push the body harder toward the CoM reference).
+                # so replace it with damping about the sweep velocity.
+                # The position term is a pose impedance: where the planted foot SHOULD be seen from
+                # the REFERENCE body pose (commanded roll/pitch, commanded height, CoM reference xy).
+                # With the measured attitude / height here, a pitched-up or sagging body would be
+                # invisible to the spring; with the reference pose, each stance leg pushes the body
+                # back toward it (and the sweep toward the reference is enforced, not just hoped for).
                 s = self._state
                 ref_xy, vref_xy, anchors = self._walk_ref
-                com_ref = np.array([ref_xy[0], ref_xy[1], s.pos[2]])
-                p_des = R_bw.T @ (anchors[i] - com_ref)
+                R_ref = rot_from_rpy(np.array([self.roll_des, self.pitch_des, s.yaw]))
+                com_ref = np.array([ref_xy[0], ref_xy[1], self.z_des_m])
+                p_des = R_ref.T @ (anchors[i] - com_ref)
                 w_b = R_bw.T @ s.angular_vel
                 v_des = R_bw.T @ np.array([-vref_xy[0], -vref_xy[1], 0.0]) - np.cross(w_b, p_des)
-                e = p_des - p
-                e[2] = 0.0                              # height is the MPC's job
-                F = F_ff + self.kp_walk * e + self.kd_hold * (v_des - v)
+                e = np.clip(p_des - p, -self.walk_err_max_m, self.walk_err_max_m)
+                kp = np.array([self.kp_walk, self.kp_walk, self.kp_walk_z])
+                F = F_ff + kp * e + self.kd_hold * (v_des - v)
 
         tau = J.T @ F - self.kd_joint * qd
         if self.gravity_comp:
@@ -191,4 +198,5 @@ class LegController:
         p_des = R_bw.T @ (self._swing_p_w[i] - s.pos)
         w_b = R_bw.T @ s.angular_vel
         v_des = R_bw.T @ (self._swing_v_w[i] - s.linear_vel) - np.cross(w_b, p_des)
+
         return self.kp_swing * (p_des - p) + self.kd_swing * (v_des - v)

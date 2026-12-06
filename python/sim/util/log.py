@@ -3,22 +3,23 @@ import numpy as np
 
 
 class Logger:
-    """Logs MPC foot ground-reaction forces (world frame, N) plus the body roll and
-    pitch (rad) from core.state, over time.
+    """Logs, per leg, the MPC ground-reaction force and the measured foot position relative
+    to that leg's hip.
 
-    Call it every sim tick, right after core.step(): log(core, data.time).
+    forces    (T, 4, 3)  MPC foot ground-reaction force, world frame [N]
+    foot_hip  (T, 4, 3)  measured foot position in the leg (hip) frame [m]; its axes are
+                         parallel to the body axes
+
+    Call it every sim tick, right after core.update(): log(core, data.time).
     A row is recorded only when core.last_result is a new, successful solve.
+    Leg order: FL, FR, BR, BL.
     """
     LEGS = ("FL", "FR", "BR", "BL")
 
     def __init__(self):
         self.t = []
         self.forces = []     # each (4, 3)
-        self.swing = []      # each (4,) bool, True = leg airborne
-        self.offsets = []    # each (4, 3), applied foot offsets mm, leg frame)
-        self.roll = []       # rad, core.state.roll
-        self.pitch = []      # rad, core.state.pitch
-        self.gait = []       # gait name at each sample
+        self.foot_hip = []   # each (4, 3)
         self._last = None
 
     def __call__(self, core, t: float) -> None:
@@ -27,22 +28,16 @@ class Logger:
             return
         self._last = res
 
-        # per-leg stance flags from the gait-driven legs (True = on the ground)
-        stance = core.lc.stance_flags()
+        # _foot_lf[i] is the FK foot position in the leg frame, in mm (Vec3)
+        foot = np.array([[p.x, p.y, p.z] for p in core.lc._foot_lf], dtype=float) * 1e-3
 
         self.t.append(t)
         self.forces.append(np.array(res.u0.foot_ground_force, dtype=float).reshape(4, 3))
-        self.swing.append(np.array([not s for s in stance], dtype=bool))
-        self.roll.append(float(core.state.roll))
-        self.pitch.append(float(core.state.pitch))
-        self.gait.append(core.lc.current_gait.name)
+        self.foot_hip.append(foot)
 
     def save(self, path: str = "log.npz") -> None:
         np.savez(path,
-                 t=np.array(self.t),
-                 forces=np.array(self.forces),     # (T, 4, 3)
-                 swing=np.array(self.swing),       # (T, 4)
-                 roll=np.array(self.roll),         # (T,) rad
-                 pitch=np.array(self.pitch),       # (T,) rad
-                 gait=np.array(self.gait))         # (T,) str
+                 t=np.array(self.t),                  # (T,)
+                 forces=np.array(self.forces),        # (T, 4, 3) N, world frame
+                 foot_hip=np.array(self.foot_hip))    # (T, 4, 3) m, hip/leg frame
         print(f"saved {len(self.t)} samples to {path}")
