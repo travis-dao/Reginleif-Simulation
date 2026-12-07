@@ -15,7 +15,7 @@ def _z4(): return np.zeros((4, 3))
 class LegCommand:
     """Everything Core tells the LegController. Core writes it, the LegController only reads it.
     Arrays are world frame unless noted; set them fresh each tick (or copy) rather than mutating."""
-    z_des_m: float = 0.20                                  # commanded body height (slewed by Core)
+    z_des_m: float = 0.0                                  # commanded body height (slewed by Core)
     roll_des: float = 0.0                                  # commanded body attitude, rad (slewed by Core)
     pitch_des: float = 0.0
     stance: np.ndarray = field(default_factory=lambda: np.ones(4, dtype=bool))   # effective contact (ContactScheduler)

@@ -66,7 +66,7 @@ def build():
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
-    core = Core(mpc, lc, z_des_m=0.0, ramp_s=0.5, solve_period_s=0.02, z_range_m=(0.0, 1.0),
+    core = Core(mpc, lc, ramp_s=0.5, solve_period_s=0.02, z_range_m=(0.0, 1.0),
                 push_s=PUSH_S, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector)
 
     # start the estimator at the known spawn pose
@@ -109,13 +109,9 @@ def sim():
                 # Engage MPC once the robot has settled.
                 if not mpc_active:
                     if data.time > config.SETTLE_TIME_S and np.linalg.norm(s.linear_vel) < config.SETTLE_VEL:
-                        z0 = float(s.pos[2])
-                        lc.z_neutral_m = z0                  # neutral foot pose <-> this body height
-                        core.z_cmd = core.z_ref = z0
+                        z0 = core.latch_height()
                         core.set_attitude(0.0, 0.1)
-                        core.yaw_des = s.yaw
-                        core._hold_xy = s.pos[:2].copy()
-                        core._t_engaged = 0.0
+                        core.engage()                      # latches yaw/hold point and restarts the force ramp
                         mpc_active = True
 
                         print(f"MPC engaged at t={data.time:.2f}s, z0={z0:.3f} m")

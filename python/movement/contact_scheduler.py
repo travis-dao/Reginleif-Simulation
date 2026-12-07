@@ -104,6 +104,14 @@ class ContactScheduler:
     def start_in_s(self) -> float:
         return self._delay
 
+    @property
+    def is_walking(self) -> bool:
+        return self.gait.name != "stand"
+
+    @property
+    def is_standing(self) -> bool:
+        return self.gait.name == "stand"
+
     # ------------------------------------------------------------------ tick
     def update(self, dt: float, landing_ok: Optional[np.ndarray] = None) -> np.ndarray:
         if self._delay > 0.0:
