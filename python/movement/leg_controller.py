@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .util.frame import leg_to_body_frame, rot_from_rpy, vec3_mm_to_np_m
+from .util.frame import leg_to_body_frame, rot_from_rpy, vec3_to_np
 from .util.leg_config import *
 from .util.kinematics import FK, LegDriver
 from .util.const import *
@@ -73,18 +73,13 @@ class LegController:
     def stance_flags(self) -> List[bool]:
         return [bool(f) for f in self.cmd.stance]
 
-    def foot_positions_body(self) -> List[Vec3]:
-        """MEASURED foot positions, body frame, mm (estimator + MPC)."""
-        c = self.c_body_m * M_TO_MM
-        out = []
-        for i in range(4):
-            p = leg_to_body_frame(i, self._foot_lf[i])
-            out.append(Vec3(p.x - c[0], p.y - c[1], p.z - c[2]))
-        return out
+    def foot_pos_body_m(self) -> List[Vec3]:
+        return np.array([vec3_to_np(leg_to_body_frame(i, self._foot_lf[i]), MM_TO_M) - self.c_body_m for i in range(4)])
+    
 
     def nominal_foot_body_m(self, i: int) -> np.ndarray:
         """Level-body nominal foot position, CoM-relative, body axes [m], at the commanded height."""
-        return vec3_mm_to_np_m(leg_to_body_frame(i, Offset.neutral_foot_pos_lf[i])) - self.c_body_m + np.array([self.nom_offset_xy[i, 0], self.nom_offset_xy[i, 1], self.z_neutral_m - self.cmd.z_des_m])
+        return vec3_to_np(leg_to_body_frame(i, Offset.neutral_foot_pos_lf[i]), MM_TO_M) - self.c_body_m + np.array([self.nom_offset_xy[i, 0], self.nom_offset_xy[i, 1], self.z_neutral_m - self.cmd.z_des_m])
 
     # --------------------------- update ---------------------------
     def update(self, dt_s: float, state: State | None = None, cmd: LegCommand | None = None) -> None:
@@ -108,7 +103,7 @@ class LegController:
     # --------------------------- torque ---------------------------
     def _leg_torque(self, i: int, q: Theta3, qd: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         J = FK.jacobian_servo(i, q, BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM) * MM_TO_M
-        p = vec3_mm_to_np_m(leg_to_body_frame(i, self._foot_lf[i])) - self.c_body_m
+        p = vec3_to_np(leg_to_body_frame(i, self._foot_lf[i]), MM_TO_M) - self.c_body_m
         v = J @ qd
 
         F = self._stance_force(i, p, v, R_bw) if self.cmd.stance[i] \

@@ -69,8 +69,7 @@ class SwingPlanner:
         self.vel_cmd = np.zeros(2)       # desired CoM velocity (world xy) used for foot placement
 
     # ------------------------------------------------------------ events
-    def begin(self, i: int, p_start: np.ndarray, hip_xy: np.ndarray, v_xy: np.ndarray,
-              z_ground: float, T_swing: float, T_stance: float) -> None:
+    def begin(self, i: int, p_start: np.ndarray, hip_xy: np.ndarray, v_xy: np.ndarray, z_ground: float, T_swing: float, T_stance: float) -> None:
         c = self.cfg
         off = self.vel_cmd * (0.5 * T_stance) + c.k_raibert_s * (np.asarray(v_xy) - self.vel_cmd)
         n = float(np.linalg.norm(off))
@@ -83,7 +82,9 @@ class SwingPlanner:
         self.active[i] = True
 
     def end(self, i: int) -> None:
-        """Touchdown: the swing is over."""
+        self.active[i] = False
+
+    def announce(self, i: int) -> None:
         self.active[i] = False
 
     # ------------------------------------------------------------ sampling
@@ -101,72 +102,87 @@ class SwingPlanner:
 
 
 # =============================================================================== stance
-
 class StancePlanner:
-    def __init__(self):
-        self.active = False
-        self.t = 0.0
-        self.T_up = self.T_hold = self.T_down = 0.1
+    """CoM reference for the stance legs: a critically damped velocity filter with an
+    acceleration clamp, tracking a live world-frame velocity command. Gait sequencing
+    (when a push starts or ends) lives in the ContactScheduler / Core, not here."""
+
+    def __init__(self, cfg: Optional[SwingConfig] = None,
+                 omega: float = 12.0,      # tracking bandwidth [rad/s]
+                 a_max: float = 2.0,       # CoM acceleration clamp [m/s^2]
+                 v_max: float = 0.5):      # command clamp [m/s]
+        self.cfg = cfg or SwingConfig()    # needs push_gain, max_push_n
+        self.omega, self.a_max, self.v_max = omega, a_max, v_max
+        self.v_cmd = np.zeros(2)           # target CoM velocity, world xy
+        self.shift = np.zeros(2)           # CoM displacement from the hold point
+        self.vel = np.zeros(2)             # filtered velocity reference
+        self.acc = np.zeros(2)             # filtered acceleration reference
+
+    # ------------------------------------------------------------ commands
+    def reset(self) -> None:
+        """Zero the reference (use at the start of a push and at handoff to WALK)."""
         self.v_cmd = np.zeros(2)
-        self.shift = np.zeros(2)        # current CoM displacement from the base hold position (persists)
-        self._shift0 = np.zeros(2)
+        self.shift = np.zeros(2)
+        self.vel = np.zeros(2)
+        self.acc = np.zeros(2)
 
-    # ------------------------------------------------------------ events
-    def begin(self, vel_xy_w: np.ndarray, T_up: float, T_hold: float, T_down: float) -> None:
-        """Start a push at command velocity vel_xy_w (world xy): ramp up, hold, ramp down."""
-        self._shift0 = self.shift.copy()
-        self.v_cmd = np.asarray(vel_xy_w, dtype=float).reshape(2).copy()
-        self.T_up, self.T_hold, self.T_down = max(T_up, 1e-3), max(T_hold, 0.0), max(T_down, 1e-3)
-        self.t = 0.0
-        self.active = True
+    def set_command(self, vel_xy_w: np.ndarray) -> None:
+        """Target CoM velocity (world xy). Call whenever the input changes, or every tick."""
+        self.v_cmd = self._clamp(vel_xy_w)
 
-    @property
-    def T(self) -> float:
-        return self.T_up + self.T_hold + self.T_down
+    def _clamp(self, v) -> np.ndarray:
+        v = np.asarray(v, dtype=float).reshape(2).copy()
+        n = float(np.linalg.norm(v))
+        return v * (self.v_max / n) if n > self.v_max else v
+
+    # ------------------------------------------------------------ dynamics
+    def _step(self, p, v, a, v_c, dt):
+        """One filter step. Shared by update() and predict() so previews match the real reference."""
+        w = self.omega
+        a = a + (w * w * (v_c - v) - 2.0 * w * a) * dt
+        n = float(np.linalg.norm(a))
+        if n > self.a_max:
+            a = a * (self.a_max / n)
+        v = v + a * dt                     # semi-implicit Euler
+        p = p + v * dt
+        return p, v, a
 
     def update(self, dt_s: float) -> np.ndarray:
-        """Advance time; returns the current shift. Call every control tick."""
-        if self.active:
-            self.t += dt_s
-            self.shift = self.profile(self.t)[0]
+        """Advance the reference one control tick; returns the current shift."""
+        self.shift, self.vel, self.acc = self._step(
+            self.shift, self.vel, self.acc, self.v_cmd, dt_s)
         return self.shift
 
-    def finish(self) -> None:
-        self.shift = self.profile(self.T)[0]
-        self._shift0 = self.shift.copy()
-        self.v_cmd = np.zeros(2)
-        self.active = False
+    # ------------------------------------------------------------ sampling
+    def reference(self):
+        """CoM reference (pos, vel, acc), world xy."""
+        return self.shift, self.vel, self.acc
+
+    def predict(self, t_ahead: float, v_cmd: Optional[np.ndarray] = None, h: float = 0.01):
+        """(pos, vel) t_ahead seconds from now, assuming the command stays at v_cmd
+        (default: the current one). Does not modify state."""
+        v_c = self.v_cmd if v_cmd is None else self._clamp(v_cmd)
+        p, v, a = self.shift.copy(), self.vel.copy(), self.acc.copy()
+        n = int(np.ceil(max(t_ahead, 0.0) / h))
+        if n > 0:
+            dt = t_ahead / n
+            for _ in range(n):
+                p, v, a = self._step(p, v, a, v_c, dt)
+        return p, v
 
     @property
-    def done(self) -> bool:
-        return self.active and self.t >= self.T
+    def settled(self) -> bool:
+        return bool(np.linalg.norm(self.vel) < 1e-3 and np.linalg.norm(self.v_cmd) < 1e-3)
 
-    # ------------------------------------------------------------ sampling
-    def profile(self, t: float):
-        """CoM reference (pos, vel), world xy, t seconds into the push."""
-        t = float(np.clip(t, 0.0, self.T))
-        Tu, Th, Td = self.T_up, self.T_hold, self.T_down
-        if t < Tu:
-            b, _, I, _ = minjerk(t / Tu)
-            p, w = Tu * I, b
-        elif t < Tu + Th:
-            p, w = 0.5 * Tu + (t - Tu), 1.0
-        else:
-            tau = t - Tu - Th
-            b, _, I, _ = minjerk(tau / Td)
-            p, w = 0.5 * Tu + Th + tau - Td * I, 1.0 - b
-        return self._shift0 + self.v_cmd * p, self.v_cmd * w
-
+    # ------------------------------------------------------------ forces
     def push_forces(self, stance: np.ndarray, mass_kg: float) -> np.ndarray:
-        """(4,3) world-frame feed-forward ground force ON each stance foot that accelerates the body
-        along the push (m*a split over the stance feet). Zero for swing legs and when idle."""
+        """(4,3) world-frame feed-forward ground force ON each stance foot that accelerates the
+        body along the reference (m*a split over the stance feet). Zero for swing legs."""
         f = np.zeros((4, 3))
-        if not self.active:
-            return f
         n = int(np.sum(stance))
         if n == 0:
             return f
-        fxy = self.cfg.push_gain * mass_kg * self.profile(self.t)[2] / n
+        fxy = self.cfg.push_gain * mass_kg * self.acc / n
         m = float(np.linalg.norm(fxy))
         if m > self.cfg.max_push_n:
             fxy *= self.cfg.max_push_n / m

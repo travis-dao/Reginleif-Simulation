@@ -20,5 +20,5 @@ def leg_to_body_frame(leg_idx: int, foot_pos_lf: Vec3) -> Vec3:
 def body_to_leg_frame(leg_idx: int, foot_pos_bf: Vec3) -> Vec3:
     return foot_pos_bf - Offset.leg_base_pos_bf[leg_idx]
 
-def vec3_mm_to_np_m(v: Vec3) -> np.ndarray:
-    return np.array([v.x, v.y, v.z]) * MM_TO_M
+def vec3_to_np(v: Vec3, scale: float) -> np.ndarray:
+    return np.array([v.x, v.y, v.z]) * scale

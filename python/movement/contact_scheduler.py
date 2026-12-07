@@ -68,17 +68,18 @@ class ContactScheduler:
         self._pending: Optional[str] = None
         self._period = self.gait.period_s              # period in use [s]
         self._period_cmd: Optional[float] = None       # requested period, latched at phase wrap
+        self._delay = 0.0
         if gait != "stand":
             self._start(gait)
 
     # ------------------------------------------------------------------ commands
-    def set_gait(self, name: str) -> None:
+    def set_gait(self, name: str, delay_s: float = 0.0) -> None:
         if name not in self.gaits:
             raise KeyError(f"unknown gait '{name}', have {list(self.gaits)}")
         if name == self.gait.name:                    # re-request of the running gait cancels a stop
             self._stopping, self._pending = False, None
         elif self.gait.name == "stand":
-            self._start(name)
+            self._start(name, delay_s)
         else:
             self._stopping = True
             self._pending = None if name == "stand" else name
@@ -99,8 +100,22 @@ class ContactScheduler:
     def is_stopping(self) -> bool:
         return self._stopping
 
+    @property
+    def start_in_s(self) -> float:
+        return self._delay
+
     # ------------------------------------------------------------------ tick
     def update(self, dt: float, landing_ok: Optional[np.ndarray] = None) -> np.ndarray:
+        if self._delay > 0.0:
+            used = min(self._delay, dt)
+            self._delay -= used
+            self.t_in_state += used
+            dt -= used
+            if dt <= 1e-12:                       # still waiting: no events, all stance
+                self.liftoff[:] = False
+                self.touchdown[:] = False
+                self.awaiting[:] = False
+                return self.stance
         prev = self.phase
         phase = (prev + dt / self._period) % 1.0
         period = self._period
@@ -160,13 +175,16 @@ class ContactScheduler:
         out = []
         for k in range(n):
             tau = k * dt
+            if tau < self._delay:
+                out.append([True] * 4)
+                continue
+            tau_eff = tau - self._delay
             if self._stopping:
-                # a swing in progress ends at its window end; stance legs stay down
                 remaining = np.where(curr_local_phase >= gait.duty, (1.0 - curr_local_phase) * self._period, 0.0)
-                swing = (~self.stance) & (tau < remaining)
+                swing = (~self.stance) & (tau_eff < remaining)
                 stance = ~swing
             else:
-                stance = ((self.phase + tau / self._period + offset) % 1.0) < gait.duty
+                stance = ((self.phase + tau_eff / self._period + offset) % 1.0) < gait.duty
             out.append([bool(s) for s in stance])
         return out
 
@@ -174,10 +192,11 @@ class ContactScheduler:
     def _desired(self, phase: float) -> np.ndarray:
         return ((phase + np.asarray(self.gait.offsets)) % 1.0) < self.gait.duty
 
-    def _start(self, name: str) -> None:
+    def _start(self, name: str, delay_s: float = 0.0) -> None:
         # state is all-stance here (we only start from stand); a swing starting exactly at
         # phase 0 shows up as a liftoff on the first update()
         self.gait = self.gaits[name]
         self.phase = 0.0
+        self._delay = max(float(delay_s), 0.0)
         self._period = self._period_cmd if self._period_cmd is not None else self.gait.period_s
         self._stopping, self._pending = False, None
