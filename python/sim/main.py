@@ -13,7 +13,7 @@ PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
 from movement import *
-import util as util, config
+import util, config
 from util import Logger
 from input import StateVisualizer
 

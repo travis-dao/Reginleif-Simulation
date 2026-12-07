@@ -5,6 +5,7 @@ from .mpc import IDX_THETA, IDX_POS, IDX_OMEGA, IDX_VEL, IDX_G
 from .state_estimator import StateEstimator, EstimatorConfig
 from .planners import SwingConfig, SwingPlanner, StancePlanner
 from .leg_controller import LegController
+from .com_reference import CoMReference, Phase
 
 from .sensors.imu import Imu, ImuData
 from .sensors.contact import FootContactDetector

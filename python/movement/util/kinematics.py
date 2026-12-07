@@ -4,8 +4,8 @@ from typing import Optional
 import mujoco
 import numpy as np
 from .leg_config import Vec3, Theta3
+from .const import EPSILON
 
-EPSILON = 1e-6
 RAD_TO_DEG = 180.0 / math.pi
 DEG_TO_RAD = math.pi / 180.0
 

@@ -1,7 +1,6 @@
 import numpy as np
 
 from .leg_config import Vec3, Offset
-from .const import MM_TO_M
 
 def rot_from_rpy(rpy: np.ndarray) -> np.ndarray:
     """rpy = (roll, pitch, yaw) [rad], ZYX convention -> body-to-world rotation."""
@@ -22,3 +21,7 @@ def body_to_leg_frame(leg_idx: int, foot_pos_bf: Vec3) -> Vec3:
 
 def vec3_to_np(v: Vec3, scale: float) -> np.ndarray:
     return np.array([v.x, v.y, v.z]) * scale
+
+def foot_pos_world(s0, foot_body: np.ndarray) -> np.ndarray:
+    R = rot_from_rpy(np.array([s0.roll, s0.pitch, s0.yaw]))
+    return s0.pos + foot_body @ R.T

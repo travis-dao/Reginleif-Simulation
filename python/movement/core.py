@@ -9,8 +9,11 @@ from .mpc import MPC, MPCProblem, MPCResult, State, NX, NUM_LEGS, IDX_THETA, IDX
 from .state_estimator import StateEstimator, EstimatorConfig, ImuData
 from .contact_scheduler import ContactScheduler
 from .planners import SwingPlanner, StancePlanner
-from .util.frame import rot_from_rpy
+from .com_reference import CoMReference
+
+from .util.frame import rot_from_rpy, foot_pos_world
 from .util.math import wrap, slew
+from .util.const import EPSILON
 from .sensors.contact import FootContactDetector
 
 
@@ -44,10 +47,6 @@ class Tick:
     dt: float
     s0: State
     foot_w: np.ndarray      # (4, 3) measured foot positions, world
-
-def foot_pos_world(s0: State, foot_body: np.ndarray) -> np.ndarray:
-    R = rot_from_rpy(np.array([s0.roll, s0.pitch, s0.yaw]))
-    return s0.pos + foot_body @ R.T
 
 class Core:
     def __init__(
@@ -88,12 +87,14 @@ class Core:
         self.roll_ref = self.pitch_ref = 0.0
 
         self.yaw_des: float = 0.0
-        self._hold_xy = np.zeros(2)
-        self._base_xy: Optional[np.ndarray] = None
 
         self.scheduler = ContactScheduler()
         self.swing = SwingPlanner()
-        self.stance = StancePlanner(omega=5.0 / push_s, a_max=2.0, v_max=vel_limit_mps)
+        self.com = CoMReference(
+            StancePlanner(omega=5.0 / push_s, a_max=2.0, v_max=vel_limit_mps),
+            walk_accel_mps2=walk_acc_mps2,
+            lag_max_m=ref_lag_max_m,
+        )
 
         self.last_result: Optional[MPCResult] = None
         self._f_world = np.zeros((NUM_LEGS, 3))
@@ -109,16 +110,9 @@ class Core:
         # walking
         self.vel_cmd = np.zeros(2)                   # commanded velocity, heading frame [m/s]
         self.vel_limit = float(vel_limit_mps)
-        self._v_eps = 1e-3                           # |cmd| below this counts as "stop"
         self._push_s = float(push_s)
-        self._walk_accel = float(walk_acc_mps2)
         self._walk_gait = walk_gait
-        self._ref_lag_max = float(ref_lag_max_m)
-        self.ref_lag = 0.0                           # |CoM reference - measured CoM| in WALK [m] (for logging)
         self._period_range = (float(period_range_s[0]), float(period_range_s[1]))
-        self._base_xy: Optional[np.ndarray] = None   # CoM reference at the start of PUSH
-        self._ref_xy = np.zeros(2)                   # WALK: CoM reference position (world)
-        self._v_ref = np.zeros(2)                    # WALK: CoM reference velocity (world)
         self._planned = np.zeros(NUM_LEGS, dtype=bool) # legs whose landing target is already planned; cleared at touchdown
         self._anchor_w = np.zeros((NUM_LEGS, 3))     # world position each foot was planted at (touchdown, or the start of the walk)
 
@@ -175,7 +169,7 @@ class Core:
 
     @property
     def moving(self) -> bool:
-        return not self.fault and float(np.linalg.norm(self.vel_cmd)) > self._v_eps
+        return not self.fault and float(np.linalg.norm(self.vel_cmd)) > EPSILON
 
     @property
     def _holding(self) -> bool:
@@ -199,10 +193,8 @@ class Core:
         return z
 
     def engage(self) -> None:
-        """Latch heading and hold point from the current estimate and restart the force ramp."""
-        s = self.state
-        self.yaw_des = s.yaw
-        self._hold_xy = s.pos[:2].copy()
+        self.yaw_des = self.state.yaw
+        self.com.engage(self.state.pos[:2])
         self._t_engaged = 0.0
         self._t_since = 0.0
         self._force_solve = True
@@ -249,8 +241,9 @@ class Core:
         cmd.z_des_m = self.z_ref
         cmd.roll_des, cmd.pitch_des = self.roll_ref, self.pitch_ref
         cmd.swing_p_w, cmd.swing_v_w = swing_p_w, swing_v_w
-        cmd.com_shift_w = self.stance.shift.copy() if self.mode == Mode.PUSH else np.zeros(2)
-        cmd.walk_ref = (self._ref_xy.copy(), self._v_ref.copy(), self._anchor_w.copy()) if self.mode == Mode.WALK else None
+        cmd.com_shift_w = self.com.push_shift
+        cmd.walk_ref = ((self.com.ref_xy.copy(), self.com.v_ref.copy(), self._anchor_w.copy())
+                        if self.mode == Mode.WALK else None)
         cmd.f_world = self._f_world.copy()
         cmd.force_ramp = self._force_ramp()
     
@@ -290,22 +283,15 @@ class Core:
 
         if self.mode == Mode.STAND:
             scheduler = self.scheduler
-            ready = (self._t_engaged >= self.ramp_s and scheduler.is_standing
-                     and not scheduler.is_stopping and scheduler.stance.all())
+            ready = self._t_engaged >= self.ramp_s and scheduler.is_standing and not scheduler.is_stopping and scheduler.stance.all()
             if self.moving and ready:
                 self._begin_push(v_goal)
-
         elif self.mode == Mode.PUSH:
-            self.stance.set_command(v_goal)
-            self.stance.update(tick.dt)
-            self._hold_xy = self._base_xy + self.stance.shift
+            self.com.update_push(tick.dt, v_goal)
             if self.scheduler.start_in_s <= tick.dt:
                 self._end_push(tick)
-
         elif self.mode == Mode.WALK:
-            self._integrate_walk_ref(tick.dt, v_goal)
-            self._apply_lag_governor(tick)
-            self._hold_xy = self._ref_xy.copy()
+            self.com.step_walk(tick.dt, v_goal, self._holding, tick.s0.pos[:2])
             self._update_gait_command()
             self._maybe_return_to_stand()
 
@@ -313,26 +299,7 @@ class Core:
         """Foot placement follows the command while a walk is on (or about to start)."""
         walking = self.mode in (Mode.PUSH, Mode.WALK)
         self.swing.vel_cmd = self._v_goal_w() if walking else np.zeros(2)
-
-    def _integrate_walk_ref(self, dt: float, v_goal: np.ndarray) -> None:
-        """Slew the reference velocity toward the command and integrate the reference position
-        (while a foot waits for the ground the reference stops, so the body does not run away
-        from a gait that is parked)."""
-        v_target = np.zeros(2) if self._holding else v_goal
-        dv = v_target - self._v_ref
-        n = float(np.linalg.norm(dv))
-        step = self._walk_accel * dt
-        self._v_ref = v_target.copy() if n <= step else self._v_ref + dv / n * step
-        self._ref_xy = self._ref_xy + self._v_ref * dt
-
-    def _apply_lag_governor(self, tick: Tick) -> None:
-        """Never let the reference run away from the body (the stance springs and the foot
-        placement are all relative to it; a body that lags only gets a bounded error)."""
-        lag = self._ref_xy - tick.s0.pos[:2]
-        self.ref_lag = float(np.linalg.norm(lag))
-        if self.ref_lag > self._ref_lag_max:
-            self._ref_xy = tick.s0.pos[:2] + lag * (self._ref_lag_max / self.ref_lag)
-
+        
     def _update_gait_command(self) -> None:
         """Gait speed follows the command (latched at phase wrap); a zero command stops the gait."""
         scheduler = self.scheduler
@@ -343,12 +310,6 @@ class Core:
         elif not self.moving and not scheduler.is_stopping and scheduler.is_walking:
             scheduler.set_gait("stand")                    # swings finish, then the scheduler -> stand
 
-    def _maybe_return_to_stand(self) -> None:
-        # TODO(TAIL): ramp down / settle before returning to STAND
-        if self.scheduler.is_standing and self.scheduler.stance.all():
-            self._v_ref = np.zeros(2)
-            self.mode = Mode.STAND
-
     def _gait_period(self, latched: bool = False) -> float:
         """Walk-gait period for the commanded speed.
         latched=True: the period actually in effect (the scheduler only adopts a new one at phase wrap),
@@ -358,63 +319,37 @@ class Core:
             return sch.period_s
         g = sch.gaits[self._walk_gait]
         speed = float(np.linalg.norm(self._v_goal_w()))
-        if speed < self._v_eps:
+        if speed < EPSILON:
             return g.period_s
         return float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self._period_range))
 
-    def _begin_push(self, v_w: np.ndarray) -> None:
-        self.stance.reset()
-        self.stance.set_command(v_w)
-        self._base_xy = self._hold_xy.copy()
+    def _begin_push(self, v_w):
+        self.com.begin_push(v_w)
         self.scheduler.set_period(self._gait_period())
         self.scheduler.set_gait(self._walk_gait, delay_s=self._push_s)
         self._planned[:] = False
         self.mode = Mode.PUSH
 
-    def _end_push(self, tick: Tick) -> None:
-        pos, vel, _ = self.stance.reference()
-        self._ref_xy = self._base_xy + pos
-        self._v_ref = vel.copy()
-        self._hold_xy = self._ref_xy.copy()
-        self.stance.reset()
+    def _end_push(self, tick):
+        self.com.end_push()
         self._anchor_w = tick.foot_w.copy()
         self.mode = Mode.WALK
 
+    def _maybe_return_to_stand(self):
+        if self.scheduler.is_standing and self.scheduler.stance.all():
+            self.com.stop()
+            self.mode = Mode.STAND
+
     # ------------------------------------------------------------------ CoM reference
-    @staticmethod
-    def _extrap(p: np.ndarray, v: np.ndarray, v_goal: np.ndarray, acc: float, t: float
-                ) -> Tuple[np.ndarray, np.ndarray]:
-        """Position/velocity t seconds ahead when velocity slews from v to v_goal at acc."""
-        dv = v_goal - v
-        n = float(np.linalg.norm(dv))
-        if n < 1e-9:
-            return p + v * t, v.copy()
-        u, tr = dv / n, n / acc
-        if t <= tr:
-            return p + v * t + 0.5 * acc * t * t * u, v + acc * t * u
-        pr = p + v * tr + 0.5 * acc * tr * tr * u
-        return pr + v_goal * (t - tr), v_goal.copy()
-
-    def _com_ref(self, t_ahead: float) -> Tuple[np.ndarray, np.ndarray]:
-        if self.mode == Mode.PUSH:
-            v_goal = self._v_goal_w()
-            t_left = self.scheduler.start_in_s
-            if t_ahead <= t_left:
-                pos, vel = self.stance.predict(t_ahead, v_goal)
-                return self._base_xy + pos, vel
-            pos, vel = self.stance.predict(t_left, v_goal)
-            return self._extrap(self._base_xy + pos, vel, v_goal, self._walk_accel, t_ahead - t_left)
-        if self.mode == Mode.WALK:
-            v_goal = np.zeros(2) if self._holding else self._v_goal_w()
-            return self._extrap(self._ref_xy, self._v_ref, v_goal, self._walk_accel, t_ahead)
-        return self._hold_xy.copy(), np.zeros(2)
-
+    def _com_at(self, t_ahead: float):
+        return self.com.at(t_ahead, self._v_goal_w(), self._holding, self.scheduler.start_in_s)
+    
     def _reference(self, s0: State) -> List[np.ndarray]:
         out = []
         for k in range(self.mpc.N):
             x = np.zeros(NX)
             x[IDX_THETA:IDX_THETA + 3] = [self.roll_ref, self.pitch_ref, self.yaw_des]
-            p, v = self._com_ref((k + 1) * self.mpc.cfg.dt)
+            p, v = self._com_at((k + 1) * self.mpc.cfg.dt)
             x[IDX_POS:IDX_POS + 3] = [p[0], p[1], self.z_ref]
             x[IDX_VEL:IDX_VEL + 2] = v
             x[IDX_G] = s0.g
@@ -444,7 +379,7 @@ class Core:
         """Plan leg i's swing (start, Raibert target, ground z). t_td = time until touchdown."""
         Rz2 = self._heading_rot2()
         if self.mode in (Mode.PUSH, Mode.WALK):
-            com_pred = self._com_ref(t_td)[0]            # hip at touchdown: predicted CoM reference
+            com_pred = self._com_at(t_td)[0]
         else:
             com_pred = tick.s0.pos[:2] + tick.s0.linear_vel[:2] * t_td
         others = [j for j in np.flatnonzero(self.scheduler.stance) if j != i]
