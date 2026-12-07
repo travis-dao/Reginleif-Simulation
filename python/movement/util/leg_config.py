@@ -8,9 +8,6 @@ Leg 0 | coxa=135.00, femur=37.03, tibia=112.71
 Leg 1 | coxa=45.00, femur=142.97, tibia=67.29
 Leg 2 | coxa=135.00, femur=142.97, tibia=67.29
 Leg 3 | coxa=45.00, femur=37.03, tibia=112.71
-
-Gait definitions (period / duty / phase offsets / step height / reach) now live in
-movement.motion.gait. This module only holds geometry and shared types.
 '''
 
 # --------------------------- types ---------------------------

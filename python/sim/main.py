@@ -13,7 +13,7 @@ PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
 from movement import *
-import util, config
+import util as util, config
 from util import Logger
 from input import StateVisualizer
 
@@ -22,7 +22,7 @@ LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
 SPHERE_R = 0.0163085
 START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + SPHERE_R + 0.002   # hip height + foot radius + 2 mm
 
-# walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
+# walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading util,
 # x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
 WALK_VEL = (0.2, 0.0)
 WALK_DELAY_S = 1.0
@@ -43,7 +43,7 @@ def build():
     body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
     mass = float(model.body_subtreemass[body_id])
 
-    print(f"mass={mass}")
+    # print(f"mass={mass}")
 
     mpc = MPC(MPCConfig(
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
@@ -55,18 +55,19 @@ def build():
                          50, 20, 5,
                          0]),
     ))
-    # CoM offset in the body frame at the neutral pose (subtree CoM: matches the mass and inertia above)
+    # CoM offset in the body util at the neutral pose (subtree CoM: matches the mass and inertia above)
     R_b = data.xmat[body_id].reshape(3, 3)
     c_body = R_b.T @ (data.subtree_com[body_id] - data.xpos[body_id])
-    print("CoM offset in body frame [m]:", np.round(c_body, 4))
+    print("CoM offset in body util [m]:", np.round(c_body, 4))
     lc = LegController(model, data, mass_kg=mass, com_offset_m=c_body)
     imu = Imu(model, data, "base_link")
+    contact_detector = FootContactDetector(model)
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
-    core = Core(mpc, lc, z_des_m=0.0, ramp_s=0.5, solve_period_s=0.02, z_range_m=(0.0, 1.0))
+    core = Core(mpc, lc, z_des_m=0.0, ramp_s=0.5, solve_period_s=0.02, z_range_m=(0.0, 1.0), contact_detector=contact_detector)
 
-    # start the estimator at the known spawn pose (the estimate lives in this world frame from here on)
+    # start the estimator at the known spawn pose (the estimate lives in this world util from here on)
     # (state.pos is the CoM now, so initialise it at the CoM, not the body origin)
     core.reset(data.subtree_com[body_id].copy(), np.zeros(3), imu.read())
 
@@ -98,7 +99,7 @@ def sim():
                     mode=core.mode,
                     state=core.state,
                     z_des=core.z_ref,
-                    f_world=lc._f_world,
+                    f_world=core._f_world,
                 )
 
                 # Engage MPC once the robot has settled.
@@ -107,7 +108,6 @@ def sim():
                         z0 = float(s.pos[2])
                         lc.z_neutral_m = z0                  # neutral foot pose <-> this body height
                         core.z_cmd = core.z_ref = z0
-                        lc.set_height(z0)
                         core.set_attitude(0.0, 0.1)
                         core.yaw_des = s.yaw
                         core._hold_xy = s.pos[:2].copy()
@@ -119,7 +119,7 @@ def sim():
 
                 if mpc_active:
                     # walk test: starts once the MPC is fully ramped in (Core also waits for this)
-                    if lc._force_ramp >= 1.0:
+                    if lc.cmd.force_ramp >= 1.0:
                         t_ready = t_ready if t_ready is not None else data.time
                         if t_walk is None and data.time - t_ready > WALK_DELAY_S:
                             core.set_velocity(WALK_VEL)      # STAND -> LEAD -> WALK

@@ -18,28 +18,13 @@ import mujoco
 import numpy as np
 
 from .mpc import State
-from .imu import ImuData
+from .sensors.imu import ImuData
+from .util.frame import rot_from_rpy
+from .util.const import G
 
 NL = 4
 NS = 6 + 3 * NL   # 18
 NY = 7 * NL       # 28: 12 pos + 12 vel + 4 height
-
-
-# ----------------------------------------------------------------------
-# Data containers
-# ----------------------------------------------------------------------
-
-
-def rot_from_rpy(rpy: np.ndarray) -> np.ndarray:
-    """rpy = (roll, pitch, yaw) [rad], ZYX convention -> body-to-world rotation."""
-    r, p, y = rpy
-    cr, sr = np.cos(r), np.sin(r)
-    cp, sp = np.cos(p), np.sin(p)
-    cy, sy = np.cos(y), np.sin(y)
-    Rz = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
-    Ry = np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]])
-    Rx = np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]])
-    return Rz @ Ry @ Rx
 
 
 # ----------------------------------------------------------------------
@@ -51,7 +36,7 @@ class EstimatorConfig:
     foot_rel_body_fn: Callable[[], np.ndarray]   # -> (NL, 3) foot positions in body frame [m]
     stance_fn: Callable[[], Sequence[bool]]      # -> (NL,) True = foot in stance (any gait, 0..4 swing legs)
 
-    gravity_z: float = -9.81   # only used to fill State.g
+    gravity_z: float = -G   # only used to fill State.g
 
     # Process noise (scaled by dt each tick)
     process_pos: float = 1.0 / 20.0
@@ -240,8 +225,7 @@ class MujocoFootKinematics:
     assumption. Use origin="frame" to use the body frame origin (data.xpos) instead.
     """
 
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, body_id: int,
-                 foot_ids: Sequence[int], kind: str = "site", origin: str = "com"):
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, body_id: int, foot_ids: Sequence[int], kind: str = "site", origin: str = "com"):
         assert len(foot_ids) == NL
         self.model, self.data, self.body_id = model, data, body_id
         self.foot_ids = list(foot_ids)

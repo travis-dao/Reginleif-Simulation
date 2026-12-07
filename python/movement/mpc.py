@@ -11,12 +11,13 @@ The QP backend is OSQP (the C++ uses a cvxpygen solver; the problem is identical
 
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 import osqp
 import scipy.sparse as sp
-from scipy.linalg import expm
+
+from .util.const import G
 
 # ----------------------------------------------------------------------------
 # srb_model
@@ -45,7 +46,7 @@ class State:
     pos: np.ndarray = field(default_factory=lambda: np.zeros(3))
     angular_vel: np.ndarray = field(default_factory=lambda: np.zeros(3))
     linear_vel: np.ndarray = field(default_factory=lambda: np.zeros(3))
-    g: float = -9.81
+    g: float = -G
 
     def to_vector(self) -> np.ndarray:
         return np.concatenate((
@@ -91,47 +92,27 @@ def rot_z(yaw: float) -> np.ndarray:
                      [0.0, 0.0, 1.0]])
 
 
-class Model:
-    """Continuous-time model: x_dot = A x + B u"""
+def discretize(yaw: float, r: np.ndarray, I_inv_body: np.ndarray, mass: float, dt: float) -> Tuple[np.ndarray, np.ndarray]:
+    """Exact zero-order-hold discretization of  x_dot = A x + B u  (r: (4, 3) foot positions relative to the CoM, world frame).
+    A is nilpotent (A^3 = 0) and A^2 B = 0, so the matrix-exponential series ends after two terms:
+        Ad = I + A dt + A^2 dt^2/2
+        Bd = B dt + A B dt^2/2
+    (Plain Euler, Ad = I + A dt, Bd = B dt, would drop the dt^2/2 terms, i.e. the force -> position path.)
+    """
+    Rz = rot_z(yaw)
+    I_inv = Rz @ I_inv_body @ Rz.T               # inverse of the world-frame inertia
 
-    def __init__(self):
-        self.A = np.zeros((NX, NX))
-        self.B = np.zeros((NX, NU))
+    A = np.zeros((NX, NX))
+    A[IDX_THETA:IDX_THETA + 3, IDX_OMEGA:IDX_OMEGA + 3] = Rz.T    # theta_dot = Rz^T omega
+    A[IDX_POS:IDX_POS + 3, IDX_VEL:IDX_VEL + 3] = np.eye(3)       # p_dot = v
+    A[IDX_VEL + 2, IDX_G] = 1.0                                   # v_dot_z += g
 
-    def build_A(self, yaw: float) -> None:
-        A = self.A
-        A[:] = 0.0
-        A[IDX_THETA:IDX_THETA + 3, IDX_OMEGA:IDX_OMEGA + 3] = rot_z(yaw).T  # theta_dot = Rz^T omega
-        A[IDX_POS:IDX_POS + 3, IDX_VEL:IDX_VEL + 3] = np.eye(3)              # p_dot = v
-        A[IDX_VEL:IDX_VEL + 3, IDX_G] = (0.0, 0.0, 1.0)                      # v_dot += [0,0,1] g
+    B = np.zeros((NX, NU))
+    B[IDX_OMEGA:IDX_OMEGA + 3] = np.hstack([I_inv @ skew(r[i]) for i in range(NUM_LEGS)])
+    B[IDX_VEL:IDX_VEL + 3] = np.tile(np.eye(3) / mass, NUM_LEGS)
 
-    def build_B(self, r: np.ndarray, I_world_inv: np.ndarray, mass: float) -> None:
-        """r: (4, 3) foot positions relative to CoM, world frame."""
-        B = self.B
-        B[:] = 0.0
-        for i in range(NUM_LEGS):
-            B[IDX_OMEGA:IDX_OMEGA + 3, 3 * i:3 * i + 3] = I_world_inv @ skew(r[i])
-            B[IDX_VEL:IDX_VEL + 3, 3 * i:3 * i + 3] = np.eye(3) / mass
-
-    @staticmethod
-    def world_inertia_inv(I_body: np.ndarray, yaw: float) -> np.ndarray:
-        R = rot_z(yaw)
-        return np.linalg.inv(R @ I_body @ R.T)
-
-
-@dataclass
-class DiscreteModel:
-    Ad: np.ndarray
-    Bd: np.ndarray
-    
-    @staticmethod
-    def discretize(m: Model, dt: float) -> "DiscreteModel":
-        n, mdim = m.B.shape
-        M = np.zeros((n + mdim, n + mdim))
-        M[:n, :n] = m.A * dt
-        M[:n, n:] = m.B * dt
-        E = expm(M)
-        return DiscreteModel(Ad=E[:n, :n], Bd=E[:n, n:])
+    h2 = 0.5 * dt * dt
+    return np.eye(NX) + A * dt + (A @ A) * h2, B * dt + (A @ B) * h2
 
 
 # ----------------------------------------------------------------------------
@@ -172,7 +153,8 @@ class MPC:
         self.cfg = cfg or MPCConfig()
         N = self.N = self.cfg.horizon
 
-        self.models: List[DiscreteModel] = []
+        self.models: List[Tuple[np.ndarray, np.ndarray]] = []   # (Ad, Bd) per horizon step
+        self._I_inv_body = np.linalg.inv(self.cfg.I_body)
 
         self.A_qp = np.zeros((NX * N, NX))
         self.B_qp = np.zeros((NX * N, NU * N))  # upper block triangle stays zero
@@ -214,22 +196,12 @@ class MPC:
 
         # OSQP state (one-time setup)
         self._C_sp = sp.csc_matrix(self.C)
-        self._triu_idx = np.triu_indices(NU * N)  # fixed sparsity pattern for P (upper triangle)
-        self._P_pattern = sp.csc_matrix(
-            (np.ones(len(self._triu_idx[0])), (self._triu_idx[0], self._triu_idx[1])),
-            shape=(NU * N, NU * N))
-        # csc data order differs from the raw triu_indices order -> map it once
-        self._P_order = self._csc_order()
+        # P is the dense upper triangle of H; csc stores it column by column (column j: rows 0..j),
+        # which is exactly the order of H.T[tril_indices] (row j of H.T = column j of H)
+        self._tri = np.tril_indices(NU * N)
+        self._P_pattern = sp.csc_matrix(np.triu(np.ones((NU * N, NU * N))))
         self.solver_initialized = False
         self._solver = None
-
-    def _csc_order(self) -> np.ndarray:
-        """Indices s.t. H[triu_idx][order] matches the csc data layout of the pattern."""
-        n = self.N * NU
-        tag = sp.csc_matrix(
-            (np.arange(1, len(self._triu_idx[0]) + 1, dtype=float), (self._triu_idx[0], self._triu_idx[1])),
-            shape=(n, n))
-        return tag.data.astype(int) - 1  # +1/-1: keeps index 0 from being an explicit zero
 
     def set_Q(self, Q_diag: np.ndarray) -> None:
         """Change the state weights (Q) at runtime."""
@@ -239,28 +211,22 @@ class MPC:
 
     # -- 1 -------------------------------------------------------------------
     def build_discrete_models(self, p: MPCProblem) -> None:
-        self.models = []
-        for i in range(self.cfg.horizon):
-            yaw = float(p.x_ref[i][2])
-            m = Model()
-            m.build_A(yaw)
-            m.build_B(np.asarray(p.foot_rel_pos[i]), Model.world_inertia_inv(self.cfg.I_body, yaw), self.cfg.mass)
-            self.models.append(DiscreteModel.discretize(m, self.cfg.dt))
+        cfg = self.cfg
+        self.models = [discretize(float(p.x_ref[i][2]), np.asarray(p.foot_rel_pos[i]),
+                                  self._I_inv_body, cfg.mass, cfg.dt) for i in range(self.N)]
 
     # -- 2: X = A_qp x0 + B_qp U --------------------------------------------
     def build_condensed_dynamics(self) -> None:
-        N = self.N
         A, B = self.A_qp, self.B_qp
-        for i in range(N):
-            Ad, Bd = self.models[i].Ad, self.models[i].Bd
+        for i, (Ad, Bd) in enumerate(self.models):
             rs = slice(NX * i, NX * (i + 1))
             if i == 0:
                 A[rs, :] = Ad
             else:
-                A[rs, :] = Ad @ A[NX * (i - 1):NX * i, :]
+                prev = slice(NX * (i - 1), NX * i)
+                A[rs, :] = Ad @ A[prev, :]
+                B[rs, :NU * i] = Ad @ B[prev, :NU * i]     # all earlier input blocks at once
             B[rs, NU * i:NU * (i + 1)] = Bd
-            for j in range(i):
-                B[rs, NU * j:NU * (j + 1)] = Ad @ B[NX * (i - 1):NX * i, NU * j:NU * (j + 1)]
 
     # -- 3: min 0.5 U'HU + q'U ----------------------------------------------
     def _error(self, p: MPCProblem) -> np.ndarray:
@@ -291,7 +257,7 @@ class MPC:
 
     # -- 5 -------------------------------------------------------------------
     def solve_qp(self, p: MPCProblem) -> Optional[np.ndarray]:
-        Px = self.H[self._triu_idx][self._P_order]
+        Px = self.H.T[self._tri]
         if not self.solver_initialized:
             P = self._P_pattern.copy()
             P.data = Px

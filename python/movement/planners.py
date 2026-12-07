@@ -1,5 +1,21 @@
-"""Stance-leg push-back during a step (world frame) + CoM velocity profile.
+"""Swing-foot and stance-leg planners (world frame).
 
+SwingPlanner
+------------
+A swing is planned ONCE at liftoff:
+    start   = measured foot position at liftoff
+    target  = Raibert foot placement  (hip + v_cmd*T_stance/2 + k*(v - v_cmd)), clamped to max_step
+              The gait period is chosen so that T_stance = step_length / |v_cmd|, so the nominal
+              target is neutral + step_length/2 along the command and the stance foot sweeps from
+              there to neutral - step_length/2 in the body frame. The k term then trims the step.
+    z_end   = mean z of the other stance feet (flat ground)
+and then sampled by swing progress s in [0, 1] (from ContactScheduler.swing_progress()):
+    xy : minimum-jerk blend start -> target          (zero vel/acc at both ends)
+    z  : same blend start_z -> ground_z  +  h * 64 (s(1-s))^3   (zero vel/acc at both ends)
+Stance legs are never touched by it.
+
+StancePlanner
+-------------
 While a leg steps, the stance feet stay planted and the body is driven forward over them at a
 COMMANDED VELOCITY, so in the body frame every stance foot sweeps backward: the stance legs push
 the ground back and the ground pushes the body forward. The same velocity command is what a full
@@ -19,7 +35,7 @@ Outputs used by the rest of the stack:
     push_forces(...)    -> feed-forward ground force m*a/n_stance on each stance foot, which carries
                            the push before the MPC force ramp has taken over (LegController blends it
                            out with the ramp; the MPC reference already contains the same motion).
-Swing legs are never touched here.
+Swing legs are never touched by it.
 
 During a walk each stance foot is planted at its landing target (neutral + step_length/2) and the
 body velocity carries it back to neutral - step_length/2 by liftoff; that sweep is a consequence of
@@ -31,25 +47,63 @@ from typing import Optional, Tuple
 
 import numpy as np
 
+from .util.math import bump, minjerk
 
+
+# =============================================================================== swing
 @dataclass
-class StanceConfig:
-    push_gain: float = 1.0          # scale on the feed-forward push force (0 disables it)
-    max_push_n: float = 20.0        # per-foot clamp on the horizontal feed-forward force [N]
+class SwingConfig:
+    step_height_m: float = 0.06      # peak foot clearance above the straight start->end line
+    step_length_m: float = 0.10      # nominal stride (landing -> liftoff, body frame); sets the gait period
+    max_step_m: float = 0.12         # max horizontal distance of the target from the neutral foot
+    k_raibert_s: float = 0.03        # velocity-error foot placement gain [s]
 
 
-def _ramp(a: float) -> Tuple[float, float, float, float]:
-    """min-jerk 0->1 (b), its integral from 0 (I), and first / second da-derivatives."""
-    b = a ** 3 * (10.0 - 15.0 * a + 6.0 * a * a)
-    I = a ** 4 * (2.5 - 3.0 * a + a * a)
-    db = 30.0 * (a * (1.0 - a)) ** 2
-    ddb = 60.0 * a * (1.0 - 3.0 * a + 2.0 * a * a)
-    return b, I, db, ddb
+class SwingPlanner:
+    def __init__(self, cfg: Optional[SwingConfig] = None):
+        self.cfg = cfg or SwingConfig()
+        self.active = np.zeros(4, dtype=bool)
+        self.start = np.zeros((4, 3))
+        self.target = np.zeros((4, 3))
+        self.T_sw = np.full(4, 0.2)
+        self.vel_cmd = np.zeros(2)       # desired CoM velocity (world xy) used for foot placement
 
+    # ------------------------------------------------------------ events
+    def begin(self, i: int, p_start: np.ndarray, hip_xy: np.ndarray, v_xy: np.ndarray,
+              z_ground: float, T_swing: float, T_stance: float) -> None:
+        c = self.cfg
+        off = self.vel_cmd * (0.5 * T_stance) + c.k_raibert_s * (np.asarray(v_xy) - self.vel_cmd)
+        n = float(np.linalg.norm(off))
+        if n > c.max_step_m:
+            off *= c.max_step_m / n
+        self.start[i] = p_start
+        self.target[i, :2] = np.asarray(hip_xy) + off
+        self.target[i, 2] = z_ground
+        self.T_sw[i] = max(T_swing, 1e-3)
+        self.active[i] = True
+
+    def end(self, i: int) -> None:
+        """Touchdown: the swing is over."""
+        self.active[i] = False
+
+    # ------------------------------------------------------------ sampling
+    def sample(self, i: int, s: float) -> Tuple[np.ndarray, np.ndarray]:
+        """World-frame foot position and velocity at swing progress s."""
+        s = float(np.clip(s, 0.0, 1.0))
+        b, _, db, _ = minjerk(s)
+        h, dh = bump(s)
+        d = self.target[i] - self.start[i]
+        p = self.start[i] + d * b
+        v = d * db
+        p[2] += self.cfg.step_height_m * h
+        v[2] += self.cfg.step_height_m * dh
+        return p, v / self.T_sw[i]
+
+
+# =============================================================================== stance
 
 class StancePlanner:
-    def __init__(self, cfg: Optional[StanceConfig] = None):
-        self.cfg = cfg or StanceConfig()
+    def __init__(self):
         self.active = False
         self.t = 0.0
         self.T_up = self.T_hold = self.T_down = 0.1
@@ -88,20 +142,20 @@ class StancePlanner:
         return self.active and self.t >= self.T
 
     # ------------------------------------------------------------ sampling
-    def profile(self, t: float) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """CoM reference position, velocity, acceleration (world xy) t seconds into the push."""
+    def profile(self, t: float):
+        """CoM reference (pos, vel), world xy, t seconds into the push."""
         t = float(np.clip(t, 0.0, self.T))
         Tu, Th, Td = self.T_up, self.T_hold, self.T_down
         if t < Tu:
-            b, I, db, ddb = _ramp(t / Tu)
-            p, w, dw = Tu * I, b, db / Tu
+            b, _, I, _ = minjerk(t / Tu)
+            p, w = Tu * I, b
         elif t < Tu + Th:
-            p, w, dw = 0.5 * Tu + (t - Tu), 1.0, 0.0
+            p, w = 0.5 * Tu + (t - Tu), 1.0
         else:
             tau = t - Tu - Th
-            b, I, db, ddb = _ramp(tau / Td)
-            p, w, dw = 0.5 * Tu + Th + tau - Td * I, 1.0 - b, -db / Td
-        return self._shift0 + self.v_cmd * p, self.v_cmd * w, self.v_cmd * dw
+            b, _, I, _ = minjerk(tau / Td)
+            p, w = 0.5 * Tu + Th + tau - Td * I, 1.0 - b
+        return self._shift0 + self.v_cmd * p, self.v_cmd * w
 
     def push_forces(self, stance: np.ndarray, mass_kg: float) -> np.ndarray:
         """(4,3) world-frame feed-forward ground force ON each stance foot that accelerates the body

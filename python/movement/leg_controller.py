@@ -1,18 +1,33 @@
-from typing import List
+from typing import List, Optional, Tuple
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from .state_estimator import rot_from_rpy
-from .mpc import State, rot_z
-from .util import leg_to_body_frame
-from .leg_config import *
-from .movement import FK, LegDriver
+from .util.frame import leg_to_body_frame, rot_from_rpy, vec3_mm_to_np_m
+from .util.leg_config import *
+from .util.kinematics import FK, LegDriver
+from .util.const import *
+from .mpc import State
 
-MM = 1e-3
-G = 9.81
+def _z4(): return np.zeros((4, 3))
 
-
-def _m(v: Vec3) -> np.ndarray: return np.array([v.x, v.y, v.z]) * MM
+@dataclass
+class LegCommand:
+    """Everything Core tells the LegController. Core writes it, the LegController only reads it.
+    Arrays are world frame unless noted; set them fresh each tick (or copy) rather than mutating."""
+    z_des_m: float = 0.20                                  # commanded body height (slewed by Core)
+    roll_des: float = 0.0                                  # commanded body attitude, rad (slewed by Core)
+    pitch_des: float = 0.0
+    stance: np.ndarray = field(default_factory=lambda: np.ones(4, dtype=bool))   # effective contact (ContactScheduler)
+    f_world: np.ndarray = field(default_factory=_z4)       # MPC ground force ON each foot, held between solves
+    force_ramp: float = 0.0                                # 0 = static weight share, 1 = full MPC force
+    com_shift_w: np.ndarray = field(default_factory=lambda: np.zeros(2))   # CoM shift from the hold position, xy
+    swing_p_w: np.ndarray = field(default_factory=_z4)     # swing foot reference [m]; only swing rows are used
+    swing_v_w: np.ndarray = field(default_factory=_z4)     # [m/s]
+    # walking: (com_ref_xy, com_ref_vel_xy, anchors_w (4,3)) = CoM reference and the world position each
+    # stance foot was planted at; the foot is held at anchor - com_ref so it sweeps back at the reference
+    # velocity, and damping is taken about that sweep. None when not walking.
+    walk_ref: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
 
 class LegController:
@@ -26,17 +41,14 @@ class LegController:
     so that the legs themselves move the body to the commanded height.
     """
 
-    def __init__(self, model, data, mass_kg: float = 12.0, z_neutral_m: float = 0.20,
-                 com_offset_m=(0.0, 0.0, 0.0)):
+    def __init__(self, model, data, mass_kg: float = 12.0, z_neutral_m: float = 0.20, com_offset_m=(0.0, 0.0, 0.0)):
         self.driver = LegDriver(model, data)
         # true CoM minus the body-frame origin, in the body frame (m). Every foot vector handed to
         # the estimator / MPC / hold is taken relative to the CoM, so state.pos is the CoM.
         self.c_body_m = np.asarray(com_offset_m, dtype=float).reshape(3)
         self.mass_kg = mass_kg               # set to mpc.cfg.mass
         self.z_neutral_m = z_neutral_m       # body height at which Offset.neutral_foot_pos_lf is valid
-        self.z_des_m = z_neutral_m           # commanded body height (set via set_height)
-        self.roll_des = 0.0                  # commanded body attitude, rad (set via set_attitude)
-        self.pitch_des = 0.0
+        self.cmd = LegCommand(z_des_m=z_neutral_m)   # default command; Core shares this object (or passes its own to update)
 
         self.kp_hold = 300.0                 # N/m   Cartesian stiffness toward the nominal foot position
         self.kd_hold = 5.0                   # N s/m
@@ -50,71 +62,20 @@ class LegController:
         self.gravity_comp = True             # data.qfrc_bias (sim only; model it on hardware)
 
         self._state = State()
-        self._f_world = np.zeros((4, 3))     # MPC ground forces on the feet, world frame
-        self._force_ramp = 0.0               # 0 = static weight share, 1 = full MPC force
-        self._f_push_w = np.zeros((4, 3))    # StancePlanner feed-forward push force (world), faded out by the ramp
-        self._stance = [True] * 4            # set by the ContactScheduler
         self.nom_offset_xy = np.zeros((4, 2))  # per-leg shift of the nominal foot (body frame, m); grows with each step
-        self._com_shift_w = np.zeros(2)      # commanded CoM shift from the base hold position, world xy
-        self._swing_p_w = np.zeros((4, 3))   # swing foot reference, world frame [m]
-        self._swing_v_w = np.zeros((4, 3))   # [m/s]
-        self._walk_ref = None                # (com_ref_xy, com_ref_vel_xy, anchors_w) while walking, else None
 
         self._foot_lf = [FK.solve_servo(i, self.driver.get_angles(i), BODY_COXA_X_MM,
                                         FEMUR_LENGTH_MM, TIBIA_LENGTH_MM) for i in range(4)]
         self.last_tau = np.zeros((4, 3))
         self.last_tau_raw = np.zeros((4, 3))
 
-    # --------------------------- commands ---------------------------
-    def set_height(self, z_m: float) -> None:
-        self.z_des_m = z_m
-
-    def set_attitude(self, roll_rad: float, pitch_rad: float) -> None:
-        self.roll_des = roll_rad
-        self.pitch_des = pitch_rad
-
-    def set_mpc_forces(self, f_world: np.ndarray, ramp: float) -> None:
-        """Latest MPC ground-reaction forces (4,3), world frame, force of the ground ON the foot.
-        Held between solves; rotated into the body frame every control tick."""
-        self._f_world = np.asarray(f_world, dtype=float).reshape(4, 3).copy()
-        self._force_ramp = float(min(max(ramp, 0.0), 1.0))
-
-    def set_stance_push(self, f_world: np.ndarray) -> None:
-        """Feed-forward push (4,3), world frame, force of the ground ON each stance foot (from the
-        StancePlanner). Active while the MPC force is still ramping in: weight (1 - ramp)."""
-        self._f_push_w = np.asarray(f_world, dtype=float).reshape(4, 3).copy()
-
-    def set_walk_ref(self, com_ref_xy, com_ref_vel_xy, anchors_w) -> None:
-        """Walking: CoM reference (world xy pos / vel) and the world position each stance foot was
-        planted at. The stance foot is held at anchor - com_ref (so it sweeps back at the commanded
-        velocity) and the damping term is taken about that sweep instead of about zero."""
-        self._walk_ref = (np.asarray(com_ref_xy, dtype=float).reshape(2).copy(),
-                          np.asarray(com_ref_vel_xy, dtype=float).reshape(2).copy(),
-                          np.asarray(anchors_w, dtype=float).reshape(4, 3).copy())
-
-    def clear_walk_ref(self) -> None:
-        self._walk_ref = None
-
-    def set_contact(self, flags) -> None:
-        self._stance = [bool(f) for f in flags]
-
-    def set_com_shift(self, shift_xy_world: np.ndarray) -> None:
-        """CoM is being moved by this much (world xy): stance feet are fixed in the world, so their
-        body-frame nominal moves by -shift (otherwise the hold spring fights the weight shift)."""
-        self._com_shift_w = np.asarray(shift_xy_world, dtype=float).reshape(2).copy()
-
-    def set_swing_refs(self, p_world: np.ndarray, v_world: np.ndarray) -> None:
-        """World-frame foot position/velocity references (4,3); only the swing legs' rows are used."""
-        self._swing_p_w = np.asarray(p_world, dtype=float).reshape(4, 3).copy()
-        self._swing_v_w = np.asarray(v_world, dtype=float).reshape(4, 3).copy()
-
     # --------------------------- queries ---------------------------
     def stance_flags(self) -> List[bool]:
-        return list(self._stance)
+        return [bool(f) for f in self.cmd.stance]
 
     def foot_positions_body(self) -> List[Vec3]:
         """MEASURED foot positions, body frame, mm (estimator + MPC)."""
-        c = self.c_body_m / MM
+        c = self.c_body_m * M_TO_MM
         out = []
         for i in range(4):
             p = leg_to_body_frame(i, self._foot_lf[i])
@@ -123,14 +84,15 @@ class LegController:
 
     def nominal_foot_body_m(self, i: int) -> np.ndarray:
         """Level-body nominal foot position, CoM-relative, body axes [m], at the commanded height."""
-        return _m(leg_to_body_frame(i, Offset.neutral_foot_pos_lf[i])) - self.c_body_m \
-            + np.array([self.nom_offset_xy[i, 0], self.nom_offset_xy[i, 1], self.z_neutral_m - self.z_des_m])
+        return vec3_mm_to_np_m(leg_to_body_frame(i, Offset.neutral_foot_pos_lf[i])) - self.c_body_m + np.array([self.nom_offset_xy[i, 0], self.nom_offset_xy[i, 1], self.z_neutral_m - self.cmd.z_des_m])
 
     # --------------------------- update ---------------------------
-    def update(self, dt_s: float, state: State | None = None) -> None:
+    def update(self, dt_s: float, state: State | None = None, cmd: LegCommand | None = None) -> None:
         """Call EVERY control tick, after the estimator update."""
         if state is not None:
             self._state = state
+        if cmd is not None:
+            self.cmd = cmd
 
         s = self._state
         R_bw = rot_from_rpy(np.array([s.roll, s.pitch, s.yaw]))
@@ -145,58 +107,53 @@ class LegController:
 
     # --------------------------- torque ---------------------------
     def _leg_torque(self, i: int, q: Theta3, qd: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
-        # J: d(foot pos [m], leg frame) / d(servo angle [rad]); leg-frame axes == body axes
-        J = FK.jacobian_servo(i, q, BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM) * MM
-        p = _m(leg_to_body_frame(i, self._foot_lf[i])) - self.c_body_m   # foot, body frame, CoM-relative
+        J = FK.jacobian_servo(i, q, BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM) * MM_TO_M
+        p = vec3_mm_to_np_m(leg_to_body_frame(i, self._foot_lf[i])) - self.c_body_m
         v = J @ qd
 
-        if not self._stance[i]:
-            F = self._swing_force(i, p, v, R_bw)
-        else:
-            n_st = max(1, sum(self._stance))
-            f_static = np.array([0.0, 0.0, self.mass_kg * G / n_st])
-            f_w = (1.0 - self._force_ramp) * (f_static + self._f_push_w[i]) + self._force_ramp * self._f_world[i]
-            F_ff = -(R_bw.T @ f_w)                   # the leg pushes the ground with -f
-
-            # Nominal foot position in the body frame for the commanded pose (see nominal_foot_body_m);
-            # a tilted body sees the planted foot at R_att^T d.
-            d = self.nominal_foot_body_m(i) - rot_z(self._state.yaw).T @ np.array([self._com_shift_w[0], self._com_shift_w[1], 0.0])
-            R_att = rot_from_rpy(np.array([self.roll_des, self.pitch_des, 0.0]))
-            p_nom = R_att.T @ d
-            F = F_ff + self.kp_hold * (p_nom - p) * (1.0 - self._force_ramp) - self.kd_hold * v
-            if self._walk_ref is not None:
-                # Walking: planted foot, body advancing -> in the body frame the foot should sweep
-                # back at the reference velocity. The plain damping above resists exactly that sweep,
-                # so replace it with damping about the sweep velocity.
-                # The position term is a pose impedance: where the planted foot SHOULD be seen from
-                # the REFERENCE body pose (commanded roll/pitch, commanded height, CoM reference xy).
-                # With the measured attitude / height here, a pitched-up or sagging body would be
-                # invisible to the spring; with the reference pose, each stance leg pushes the body
-                # back toward it (and the sweep toward the reference is enforced, not just hoped for).
-                s = self._state
-                ref_xy, vref_xy, anchors = self._walk_ref
-                R_ref = rot_from_rpy(np.array([self.roll_des, self.pitch_des, s.yaw]))
-                com_ref = np.array([ref_xy[0], ref_xy[1], self.z_des_m])
-                p_des = R_ref.T @ (anchors[i] - com_ref)
-                w_b = R_bw.T @ s.angular_vel
-                v_des = R_bw.T @ np.array([-vref_xy[0], -vref_xy[1], 0.0]) - np.cross(w_b, p_des)
-                e = np.clip(p_des - p, -self.walk_err_max_m, self.walk_err_max_m)
-                kp = np.array([self.kp_walk, self.kp_walk, self.kp_walk_z])
-                F = F_ff + kp * e + self.kd_hold * (v_des - v)
+        F = self._stance_force(i, p, v, R_bw) if self.cmd.stance[i] \
+            else self._swing_force(i, p, v, R_bw)
 
         tau = J.T @ F - self.kd_joint * qd
         if self.gravity_comp:
             tau = tau + self.driver.get_bias(i)
-
         self.last_tau_raw[i] = tau
         return np.clip(tau, -self.tau_max_nm, self.tau_max_nm)
+
+    def _stance_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
+        s, c = self._state, self.cmd
+        ramp = c.force_ramp
+
+        # feed-forward: leg pushes the ground with -f (static weight share fades into the MPC force)
+        f_static = np.array([0.0, 0.0, self.mass_kg * G / max(1, int(c.stance.sum()))])
+        F_ff = -(R_bw.T @ ((1.0 - ramp) * f_static + ramp * c.f_world[i]))
+
+        if c.walk_ref is None:
+            # hold: nominal foot for the commanded pose, spring fades out as the MPC force fades in
+            d = self.nominal_foot_body_m(i) - rot_from_rpy(np.array([0.0, 0.0, s.yaw])).T @ np.array([*c.com_shift_w, 0.0])
+            p_des = rot_from_rpy(np.array([c.roll_des, c.pitch_des, 0.0])).T @ d
+            v_des = np.zeros(3)
+            kp = np.full(3, self.kp_hold * (1.0 - ramp))
+            lim = np.inf
+        else:
+            # walk: pose impedance about the reference body pose; foot sweeps back at the reference velocity
+            ref_xy, vref_xy, anchors = c.walk_ref
+            R_ref = rot_from_rpy(np.array([c.roll_des, c.pitch_des, s.yaw]))
+            p_des = R_ref.T @ (anchors[i] - np.array([*ref_xy, c.z_des_m]))
+            w_b = R_bw.T @ s.angular_vel
+            v_des = R_bw.T @ np.array([-vref_xy[0], -vref_xy[1], 0.0]) - np.cross(w_b, p_des)
+            kp = np.array([self.kp_walk, self.kp_walk, self.kp_walk_z])
+            lim = self.walk_err_max_m
+
+        e = np.clip(p_des - p, -lim, lim)
+        return F_ff + kp * e + self.kd_hold * (v_des - v)
 
     def _swing_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         """Cartesian PD in the body frame toward the world-frame swing reference.
         p_b = R^T (p_w - com);  dp_b/dt = R^T (v_w - v_com) - w_b x p_b."""
-        s = self._state
-        p_des = R_bw.T @ (self._swing_p_w[i] - s.pos)
+        s, c = self._state, self.cmd
+        p_des = R_bw.T @ (c.swing_p_w[i] - s.pos)
         w_b = R_bw.T @ s.angular_vel
-        v_des = R_bw.T @ (self._swing_v_w[i] - s.linear_vel) - np.cross(w_b, p_des)
+        v_des = R_bw.T @ (c.swing_v_w[i] - s.linear_vel) - np.cross(w_b, p_des)
 
         return self.kp_swing * (p_des - p) + self.kd_swing * (v_des - v)

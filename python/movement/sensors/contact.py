@@ -1,8 +1,10 @@
 import mujoco
 import numpy as np
 
+FOOT_GEOM_NAMES = [f"leg{i}_lower_leg_link_sphere" for i in range(4)]
+
 class FootContactDetector:
-    def __init__(self, model: mujoco.MjModel, foot_geom_names=[f"leg{i}_lower_leg_link_sphere" for i in range(4)], floor_geom_name="floor", force_threshold=2.0):
+    def __init__(self, model: mujoco.MjModel, foot_geom_names=FOOT_GEOM_NAMES, floor_geom_name="floor", force_threshold=2.0):
         self.model = model
         self.force_threshold = force_threshold
 

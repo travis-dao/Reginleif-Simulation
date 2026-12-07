@@ -1,11 +1,16 @@
 from .core import Core, Mode
 from .contact_scheduler import *
-from .imu import Imu, ImuData
 from .mpc import State, Input, MPCProblem, MPCResult, MPCConfig, MPC
 from .state_estimator import StateEstimator, EstimatorConfig
-from .util import *
-
-from .leg_config import *
+from .planners import SwingConfig, SwingPlanner, StancePlanner
 from .leg_controller import LegController
-from .movement import IK, FK, LegDriver
-from .limits import JointConfig
+
+from .sensors.imu import Imu, ImuData
+from .sensors.contact import FootContactDetector
+
+from .util.kinematics import IK, FK, LegDriver
+from .util.limits import JointConfig
+from .util.leg_config import *
+from .util.frame import *
+from .util.math import *
+from .util.const import *

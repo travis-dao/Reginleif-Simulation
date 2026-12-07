@@ -13,7 +13,7 @@ PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
 from movement import *
-import movement.leg_config as leg_config
+import movement.util.leg_config as leg_config
 
 import util
 from util import INITIAL_JOINT_ANGLES, OneLegCartesianPD

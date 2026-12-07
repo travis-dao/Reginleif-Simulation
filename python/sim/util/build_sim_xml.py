@@ -3,7 +3,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import math
 
-from movement import JointConfig
+from movement.util.limits import JointConfig
 
 REF_JOINT_ANGLES_DEG = {
     "leg2_coxa": 90.0, "leg2_femur": 90.0, "leg2_tibia": 90.0,
