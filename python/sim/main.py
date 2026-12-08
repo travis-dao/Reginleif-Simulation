@@ -66,7 +66,7 @@ def build():
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
-    core = Core(mpc, lc, ramp_s=0.5, solve_period_s=0.02, z_range_m=(0.0, 1.0),
+    core = Core(mpc, lc, ramp_s=0.5, solve_period_s=0.02,
                 push_s=PUSH_S, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector)
 
     # start the estimator at the known spawn pose
@@ -102,7 +102,7 @@ def sim():
                 state_visualizer.update(
                     mode=core.mode,
                     state=core.state,
-                    z_des=core.z_ref,
+                    z_des=core.body.z_ref,
                     f_world=core._f_world,
                 )
 

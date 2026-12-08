@@ -29,8 +29,8 @@ class TouchdownMonitor:
     """Confirms landings from measured contact and drives the probe/retry behavior
     for feet the scheduler is parked on."""
 
-    def __init__(self, cfg: Optional[TouchdownConfig] = None, detector=None):
-        self.cfg = cfg or TouchdownConfig()
+    def __init__(self, cfg: TouchdownConfig = TouchdownConfig(), detector=None):
+        self.cfg = cfg
         self.detector = detector
         self.fault = False
 

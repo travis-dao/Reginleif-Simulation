@@ -60,8 +60,8 @@ class SwingConfig:
 
 
 class SwingPlanner:
-    def __init__(self, cfg: Optional[SwingConfig] = None):
-        self.cfg = cfg or SwingConfig()
+    def __init__(self, cfg: SwingConfig = SwingConfig()):
+        self.cfg = cfg
         self.active = np.zeros(4, dtype=bool)
         self.start = np.zeros((4, 3))
         self.target = np.zeros((4, 3))
@@ -107,11 +107,11 @@ class StancePlanner:
     acceleration clamp, tracking a live world-frame velocity command. Gait sequencing
     (when a push starts or ends) lives in the ContactScheduler / Core, not here."""
 
-    def __init__(self, cfg: Optional[SwingConfig] = None,
+    def __init__(self, cfg: SwingConfig = SwingConfig(),
                  omega: float = 12.0,      # tracking bandwidth [rad/s]
                  a_max: float = 2.0,       # CoM acceleration clamp [m/s^2]
                  v_max: float = 0.5):      # command clamp [m/s]
-        self.cfg = cfg or SwingConfig()    # needs push_gain, max_push_n
+        self.cfg = cfg                     # needs push_gain, max_push_n
         self.omega, self.a_max, self.v_max = omega, a_max, v_max
         self.v_cmd = np.zeros(2)           # target CoM velocity, world xy
         self.shift = np.zeros(2)           # CoM displacement from the hold point

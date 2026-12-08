@@ -11,9 +11,10 @@ from .contact_scheduler import ContactScheduler
 from .planners import SwingPlanner, StancePlanner
 from .com_reference import CoMReference
 from .touchdown import TouchdownMonitor
+from .command import BodyCommand
 
 from .util.frame import rot_from_rpy, foot_pos_world
-from .util.math import wrap, slew
+from .util.math import wrap
 from .util.const import EPSILON
 from .sensors.contact import FootContactDetector
 
@@ -38,10 +39,6 @@ class Core:
         leg_controller: LegController,
         solve_period_s: float = 0.03,
         ramp_s: float = 1.0,
-        z_rate_mps: float = 0.2,              # height command slew rate
-        z_range_m: Tuple[float, float] = (0.10, 0.30),   # set to the reachable range of your legs
-        attitude_rate_rps: float = 0.2,             # roll/pitch command slew rate
-        attitude_limit_rad: float = 0.5,           # roll/pitch command clamp
         push_s: float = 0.3,                  # STAND -> WALK ramp duration
         walk_acc_mps2: float = 0.5,           # CoM reference acceleration limit while walking
         vel_limit_mps: float = 0.3,           # clamp on the commanded speed
@@ -60,14 +57,7 @@ class Core:
         self._force_solve = True               # solve on the very first tick
         self._engaged = False
 
-        self.z_range = z_range_m
-        self.z_rate = z_rate_mps
-        self.z_cmd = self.z_ref = 0.0          # set in reset(
-
-        self.attitude_rate = attitude_rate_rps
-        self.attitude_limit = attitude_limit_rad
-        self.roll_cmd = self.pitch_cmd = 0.0
-        self.roll_ref = self.pitch_ref = 0.0
+        self.body = BodyCommand()
 
         self.yaw_des: float = 0.0
 
@@ -113,11 +103,10 @@ class Core:
 
     # ------------------------------------------------------------------ commands
     def set_height(self, z_m: float) -> None:
-        self.z_cmd = float(np.clip(z_m, *self.z_range))
+        self.body.set_height(z_m)
 
     def set_attitude(self, roll_rad: float, pitch_rad: float) -> None:
-        self.roll_cmd = float(np.clip(roll_rad, -self.attitude_limit, self.attitude_limit))
-        self.pitch_cmd = float(np.clip(pitch_rad, -self.attitude_limit, self.attitude_limit))
+        self.body.set_attitude(roll_rad, pitch_rad)
 
     def set_velocity(self, vel_xy_mps) -> None:
         """Command a body velocity (heading frame: x forward, y left) in m/s.
@@ -150,7 +139,7 @@ class Core:
         command, reference and neutral foot pose."""
         foot_w = foot_pos_world(self.state, self.lc.foot_pos_body_m())
         z = float(self.state.pos[2] - foot_w[:, 2].mean())
-        self.z_cmd = self.z_ref = z
+        self.body.latch_height(z)
         self.lc.z_neutral_m = z
         return z
 
@@ -186,22 +175,17 @@ class Core:
         landing_ok = self.touchdown.track(tick.dt)
         self.scheduler.update(tick.dt, landing_ok=landing_ok)
         swing_p, swing_v = self._update_swing(tick)
-        self._update_orientation(tick.dt)
+        self.body.update(tick.dt)
         res = self._solve(tick)
         self._publish(swing_p, swing_v)             # the only place cmd is written
         return res
-
-    def _update_orientation(self, dt_s: float) -> None:
-        self.z_ref = slew(self.z_ref, self.z_cmd, self.z_rate, dt_s)
-        self.roll_ref = slew(self.roll_ref, self.roll_cmd, self.attitude_rate, dt_s)
-        self.pitch_ref = slew(self.pitch_ref, self.pitch_cmd, self.attitude_rate, dt_s)
 
     def _publish(self, swing_p_w: np.ndarray, swing_v_w: np.ndarray) -> None:
         """The only place Core writes to the LegCommand."""
         cmd = self.cmd
         cmd.stance = self.scheduler.stance.copy()
-        cmd.z_des_m = self.z_ref
-        cmd.roll_des, cmd.pitch_des = self.roll_ref, self.pitch_ref
+        cmd.z_des_m = self.body.z_ref
+        cmd.roll_des, cmd.pitch_des = self.body.roll_ref, self.body.pitch_ref
         cmd.swing_p_w, cmd.swing_v_w = swing_p_w, swing_v_w
         cmd.com_shift_w = self.com.push_shift
         cmd.walk_ref = ((self.com.ref_xy.copy(), self.com.v_ref.copy(), self._anchor_w.copy())
@@ -308,11 +292,12 @@ class Core:
     
     def _reference(self, s0: State) -> List[np.ndarray]:
         out = []
+        b = self.body
         for k in range(self.mpc.N):
             x = np.zeros(NX)
-            x[IDX_THETA:IDX_THETA + 3] = [self.roll_ref, self.pitch_ref, self.yaw_des]
+            x[IDX_THETA:IDX_THETA + 3] = [b.roll_ref, b.pitch_ref, self.yaw_des]
             p, v = self._com_at((k + 1) * self.mpc.cfg.dt)
-            x[IDX_POS:IDX_POS + 3] = [p[0], p[1], self.z_ref]
+            x[IDX_POS:IDX_POS + 3] = [p[0], p[1], b.z_ref]
             x[IDX_VEL:IDX_VEL + 2] = v
             x[IDX_G] = s0.g
             out.append(x)
