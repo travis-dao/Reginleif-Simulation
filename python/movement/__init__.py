@@ -6,6 +6,7 @@ from .state_estimator import StateEstimator, EstimatorConfig
 from .planners import SwingConfig, SwingPlanner, StancePlanner
 from .leg_controller import LegController
 from .com_reference import CoMReference, Phase
+from .touchdown import TD, TouchdownConfig, TouchdownMonitor
 
 from .sensors.imu import Imu, ImuData
 from .sensors.contact import FootContactDetector

@@ -137,7 +137,7 @@ def sim():
                     if core.mode != prev_mode:
                         print(f"t={data.time:.2f} mode {prev_mode.name} -> {core.mode.name}")
                         prev_mode = core.mode
-                    if core.fault and not fault_reported:
+                    if core.touchdown.fault and not fault_reported:
                         print(f"t={data.time:.2f} FAULT: a foot never found the ground")
                         fault_reported = True
 

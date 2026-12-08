@@ -10,6 +10,7 @@ from .state_estimator import StateEstimator, EstimatorConfig, ImuData
 from .contact_scheduler import ContactScheduler
 from .planners import SwingPlanner, StancePlanner
 from .com_reference import CoMReference
+from .touchdown import TouchdownMonitor
 
 from .util.frame import rot_from_rpy, foot_pos_world
 from .util.math import wrap, slew
@@ -22,24 +23,6 @@ class Mode(IntEnum):
     PUSH = 1
     WALK = 2
     TAIL = 3
-
-
-class TD(IntEnum):
-    """Per-leg touchdown state (only meaningful while the scheduler has the leg parked)."""
-    NONE = 0      # normal swing / stance: nominal timing is trusted
-    PROBE = 1     # swing is over but no confirmed contact: reach down below the nominal ground
-    RETRY = 2     # probe timed out: lift and re-place the foot near its neutral position
-
-
-@dataclass
-class TouchdownConfig:
-    confirm_s: float = 0.010          # measured contact must persist this long before stance is granted
-    overshoot_m: float = 0.005        # swing target is planned this far below the ground estimate
-    probe_descent_mps: float = 0.1   # PROBE: target keeps sinking at this speed ...
-    probe_max_depth_m: float = 0.03   # ... down to this depth below the ground estimate
-    timeout_s: float = 0.12           # PROBE longer than this -> RETRY
-    retry_s: float = 0.25             # duration of the re-placement mini swing
-    max_retries: int = 2              # after this many failed retries: fault (command zeroed, keep probing)
 
 @dataclass(frozen=True)
 class Tick:
@@ -95,6 +78,7 @@ class Core:
             walk_accel_mps2=walk_acc_mps2,
             lag_max_m=ref_lag_max_m,
         )
+        self.touchdown = TouchdownMonitor(detector=contact_detector)
 
         self.last_result: Optional[MPCResult] = None
         self._f_world = np.zeros((NUM_LEGS, 3))
@@ -116,38 +100,16 @@ class Core:
         self._planned = np.zeros(NUM_LEGS, dtype=bool) # legs whose landing target is already planned; cleared at touchdown
         self._anchor_w = np.zeros((NUM_LEGS, 3))     # world position each foot was planted at (touchdown, or the start of the walk)
 
-        # touchdown confirmation
-        self.td_cfg = TouchdownConfig()
-        self.detector = contact_detector
-        self._meas: Optional[np.ndarray] = None      # measured foot contact (4,) bool, None = no detector
-        self._fn = np.zeros(NUM_LEGS)                # measured foot normal force [N]
-        self._contact_t = np.zeros(NUM_LEGS)         # how long the measured contact has been continuous [s]
-        self._landing_ok: Optional[np.ndarray] = None
-        self._td_state = np.zeros(NUM_LEGS, dtype=int)
-        self._t_wait = np.zeros(NUM_LEGS)            # PROBE time since the last (re)start [s]
-        self._t_retry = np.zeros(NUM_LEGS)
-        self._retries = np.zeros(NUM_LEGS, dtype=int)
-        self.fault = False                           # a foot never found the ground (see _advance_touchdown_fsm)
         # logs
         self.swing_err = np.zeros(NUM_LEGS)          # per tick: |swing ref - foot| (world) [m], 0 if not swinging
-        self.contact_meas = np.ones(NUM_LEGS, dtype=bool)   # per tick: measured contact
-        self.contact_force_n = np.zeros(NUM_LEGS)    # per tick: measured normal force [N]
 
     # ------------------------------------------------------------------ sensing
     def sense(self, data) -> None:
-        """Run the owned FootContactDetector on the MuJoCo data and feed the result to the touchdown
-        logic. Call EVERY tick, before update():
-            core.sense(data); core.update(dt)"""
-        if self.detector is None:
-            raise RuntimeError("Core was built without a contact_detector")
-        contact = self.detector.update(data)
-        self.set_measured_contact(contact, self.detector.normal_force)
+        """core.sense(data); core.update(dt)"""
+        self.touchdown.sense(data)
 
     def set_measured_contact(self, contact, normal_force=None) -> None:
-        """Feed a contact measurement EVERY tick, before update() (sense() does this for you when
-        Core owns the detector): core.set_measured_contact(det.update(data), det.normal_force)"""
-        self._meas = np.asarray(contact, dtype=bool).reshape(NUM_LEGS).copy()
-        self._fn = np.zeros(NUM_LEGS) if normal_force is None else np.asarray(normal_force, dtype=float).reshape(NUM_LEGS).copy()
+        self.touchdown.feed(contact, normal_force)
 
     # ------------------------------------------------------------------ commands
     def set_height(self, z_m: float) -> None:
@@ -169,7 +131,7 @@ class Core:
 
     @property
     def moving(self) -> bool:
-        return not self.fault and float(np.linalg.norm(self.vel_cmd)) > EPSILON
+        return not self.touchdown.fault and float(np.linalg.norm(self.vel_cmd)) > EPSILON
 
     @property
     def _holding(self) -> bool:
@@ -221,8 +183,8 @@ class Core:
 
         self._update_mode(tick)                       # NB: reads last tick's scheduler state (_holding)
         self._update_foot_placement_cmd()
-        self._track_contact(tick.dt)
-        self.scheduler.update(tick.dt, landing_ok=self._landing_ok)
+        landing_ok = self.touchdown.track(tick.dt)
+        self.scheduler.update(tick.dt, landing_ok=landing_ok)
         swing_p, swing_v = self._update_swing(tick)
         self._update_orientation(tick.dt)
         res = self._solve(tick)
@@ -388,7 +350,7 @@ class Core:
 
         # target slightly below the ground estimate: the foot arrives with a little force instead
         # of hovering at zero force where the contact detector flickers
-        self.swing.begin(i, tick.foot_w[i], hip_xy, tick.s0.linear_vel[:2], z_g - self.td_cfg.overshoot_m, T_swing, T_stance)
+        self.swing.begin(i, tick.foot_w[i], hip_xy, tick.s0.linear_vel[:2], z_g - self.touchdown.cfg.overshoot_m, T_swing, T_stance)
         self._planned[i] = True
 
     def _announce_targets(self, tick: Tick, contact: List[List[bool]], landing: List[Optional[int]]) -> None:
@@ -421,73 +383,22 @@ class Core:
             out.append(rel)
         return out
 
-    # ------------------------------------------------------------------ touchdown confirmation
-    def _track_contact(self, dt: float) -> None:
-        """Contact run length per foot -> which landings may be granted this tick."""
-        if self._meas is None:
-            self._landing_ok = None                      # no detector: trust the nominal schedule
-            return
-        self._contact_t = np.where(self._meas, self._contact_t + dt, 0.0)
-        self._landing_ok = self._contact_t >= self.td_cfg.confirm_s
-        self.contact_meas = self._meas.copy()
-        self.contact_force_n = self._fn.copy()
-
-    def _advance_touchdown_fsm(self, tick: Tick, i: int) -> Optional[float]:
-        """Advance leg i's touchdown state machine while the scheduler is parked on it (swing over,
-        no contact yet): NONE -> PROBE -> (timeout) RETRY -> PROBE ...
-        After max_retries failed retries the leg is declared faulty: the velocity command is zeroed
-        (the gait stops once the foot lands) and the foot keeps probing at full depth.
-        Returns the retry progress u in (0, 1] if the leg is in its RETRY mini swing this tick,
-        otherwise None."""
-        c = self.td_cfg
-        if self._td_state[i] == TD.NONE:
-            self._td_state[i], self._t_wait[i] = TD.PROBE, 0.0
-
-        if self._td_state[i] == TD.PROBE:
-            self._t_wait[i] += tick.dt
-            if self._t_wait[i] > c.timeout_s:
-                if self._retries[i] < c.max_retries:
-                    self._retries[i] += 1
-                    self._plan_swing(tick, i, c.retry_s, 0.0, t_td=c.retry_s)
-                    self._td_state[i], self._t_retry[i] = TD.RETRY, 0.0
-                elif not self.fault:
-                    self.fault = True
-        if self._td_state[i] == TD.RETRY:
-            self._t_retry[i] += tick.dt
-            u = min(1.0, self._t_retry[i] / c.retry_s)
-            if u >= 1.0:
-                self._td_state[i], self._t_wait[i] = TD.PROBE, 0.0
-            return u
-        return None
-
-    def _touchdown_ref(self, i: int, retry_u: Optional[float]) -> Tuple[np.ndarray, np.ndarray]:
-        """Swing reference of a parked leg i (no state changes).
-        RETRY (retry_u given): mini swing back to the neutral foot position (new Raibert-free target).
-        PROBE: hold the landing xy and sink the target below the ground estimate."""
-        if retry_u is not None:
-            return self.swing.sample(i, retry_u)
-        c = self.td_cfg
-        depth = min(c.probe_max_depth_m, c.probe_descent_mps * self._t_wait[i])
-        p = self.swing.target[i].copy()
-        p[2] -= depth
-        v = np.zeros(3)
-        if depth < c.probe_max_depth_m:
-            v[2] = -c.probe_descent_mps
-        return p, v
-
     def _update_swing(self, tick: Tick) -> Tuple[np.ndarray, np.ndarray]:
         for i in np.flatnonzero(self.scheduler.touchdown):          # swing finished (contact confirmed)
             self.swing.end(i)
             self._planned[i] = False
             self._anchor_w[i] = tick.foot_w[i]
-            self._td_state[i] = TD.NONE
+            self.touchdown.on_touchdown(i)
 
         if self.scheduler.liftoff.any():                            # (re)plan the swing once, at liftoff
             g = self.scheduler.gait
             T_swing, T_stance = self.scheduler.swing_time_s, g.duty * self.scheduler.period_s
             for i in np.flatnonzero(self.scheduler.liftoff):
                 self._plan_swing(tick, int(i), T_swing, T_stance, t_td=T_swing)
-                self._retries[i] = 0
+                self.touchdown.on_liftoff(i)
+
+        def plan_retry(i, T):
+            self._plan_swing(tick, i, T, 0.0, t_td=T)
 
         p_ref, v_ref = tick.foot_w.copy(), np.zeros((NUM_LEGS, 3))
         prog = self.scheduler.swing_progress()
@@ -496,8 +407,7 @@ class Core:
             if not self.swing.active[i]:
                 continue
             if self.scheduler.awaiting[i]:
-                retry_u = self._advance_touchdown_fsm(tick, int(i))
-                p_ref[i], v_ref[i] = self._touchdown_ref(int(i), retry_u)
+                p_ref[i], v_ref[i] = self.touchdown.reference(int(i), tick.dt, self.swing, plan_retry)
             else:
                 p_ref[i], v_ref[i] = self.swing.sample(i, prog[i])
             self.swing_err[i] = float(np.linalg.norm(p_ref[i] - tick.foot_w[i]))
