@@ -103,20 +103,19 @@ class CoMReference:
 
     def at(self, t_ahead: float, v_goal: np.ndarray, holding: bool, push_left_s: float) -> Tuple[np.ndarray, np.ndarray]:
         """Reference (pos, vel) t_ahead seconds from now.
-        Pass the CURRENT v_goal / holding / push_left_s: the scheduler has advanced since step_walk()
-        ran this tick, and the old code read these at query time too."""
+        Pass the CURRENT v_goal / holding / push_left_s: the scheduler has advanced since step_walk() ran this tick"""
         if self._phase == Phase.PUSH:
             if t_ahead <= push_left_s:
                 pos, vel = self._stance.predict(t_ahead, v_goal)
                 return self._base_xy + pos, vel
             pos, vel = self._stance.predict(push_left_s, v_goal)
-            return self._extrap(self._base_xy + pos, vel, v_goal, t_ahead - push_left_s)
+            return self._extrapolate(self._base_xy + pos, vel, v_goal, t_ahead - push_left_s)
         if self._phase == Phase.WALK:
             v = np.zeros(2) if holding else v_goal
-            return self._extrap(self._ref_xy, self._v_ref, v, t_ahead)
+            return self._extrapolate(self._ref_xy, self._v_ref, v, t_ahead)
         return self._hold_xy.copy(), np.zeros(2)
 
-    def _extrap(self, p: np.ndarray, v: np.ndarray, v_goal: np.ndarray, t: float) -> Tuple[np.ndarray, np.ndarray]:
+    def _extrapolate(self, p: np.ndarray, v: np.ndarray, v_goal: np.ndarray, t: float) -> Tuple[np.ndarray, np.ndarray]:
         """Position/velocity t seconds ahead when velocity slews from v to v_goal at the walk acceleration."""
         dv = v_goal - v
         n = float(np.linalg.norm(dv))
