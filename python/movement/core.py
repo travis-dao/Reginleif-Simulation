@@ -47,7 +47,7 @@ class Core:
         vel_limit_mps: float = 0.3,           # clamp on the commanded speed
         walk_gait: str = "walk",
         period_range_s: Tuple[float, float] = (0.8, 5.0),   # gait period limits (fast, slow)
-        ref_lag_max_m: float = 0.04,          # WALK: the CoM reference may lead the measured CoM by at most this
+        ref_max_lag_m: float = 0.04,          # WALK: the CoM reference may lead the measured CoM by at most this
         contact_detector: Optional[FootContactDetector] = None,   # if given, call core.sense(data) every tick
     ):
         self.mpc = mpc
@@ -67,7 +67,7 @@ class Core:
         self.com = CoMReference(
             StancePlanner(omega=5.0 / push_s, a_max=2.0, v_max=vel_limit_mps),
             walk_accel_mps2=walk_acc_mps2,
-            lag_max_m=ref_lag_max_m,
+            max_lag_m=ref_max_lag_m,
         )
         self.touchdown = TouchdownMonitor(detector=contact_detector)
 

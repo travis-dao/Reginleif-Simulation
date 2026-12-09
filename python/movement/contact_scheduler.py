@@ -56,33 +56,33 @@ GAITS: Dict[str, GaitParams] = {
 
 class ContactScheduler:
     def __init__(self, gait: str = "stand", gaits: Optional[Dict[str, GaitParams]] = None):
-        self.gaits = dict(gaits or GAITS)
-        self.gait = self.gaits[gait]
-        self.phase = 0.0
+        self.gaits = dict(gaits or GAITS)             # copy the given gait table (or the defaults) so the caller's dict isn't modified
+        self.gait = self.gaits[gait]                  # currently active gait
+        self.phase = 0.0                              # global gait phase in [0, 1)
         self.stance = np.ones(4, dtype=bool)          # current contact state
         self.t_in_state = np.full(4, 1e9)             # time since the last transition [s]
-        self.liftoff = np.zeros(4, dtype=bool)        # event flags, valid for the last update()
-        self.touchdown = np.zeros(4, dtype=bool)
+        self.liftoff = np.zeros(4, dtype=bool)        # liftoff event flags, valid for the last update()
+        self.touchdown = np.zeros(4, dtype=bool)      # touchdown event flags, valid for the last update()
         self.awaiting = np.zeros(4, dtype=bool)       # legs parked at the end of their swing, waiting for contact
-        self._stopping = False
-        self._pending: Optional[str] = None
-        self._period = self.gait.period_s              # period in use [s]
-        self._period_cmd: Optional[float] = None       # requested period, latched at phase wrap
-        self._delay = 0.0
-        if gait != "stand":
-            self._start(gait)
+        self._stopping = False                        # WALK -> STAND
+        self._pending: Optional[str] = None           # gait to start once the stop completes (None = just stand)
+        self._period = self.gait.period_s             # period in use [s]
+        self._period_cmd: Optional[float] = None      # requested period, latched at phase wrap
+        self._delay = 0.0                             # remaining start delay [s]; all legs stay in stance until it runs out
 
     # ------------------------------------------------------------------ commands
     def set_gait(self, name: str, delay_s: float = 0.0) -> None:
-        if name not in self.gaits:
+        if name not in self.gaits:                    # reject unknown gait names
             raise KeyError(f"unknown gait '{name}', have {list(self.gaits)}")
+        
         if name == self.gait.name:                    # re-request of the running gait cancels a stop
-            self._stopping, self._pending = False, None
-        elif self.gait.name == "stand":
+            self._stopping = False
+            self._pending = None
+        elif self.gait.name == "stand":               # standing -> anything: start right away
             self._start(name, delay_s)
-        else:
-            self._stopping = True
-            self._pending = None if name == "stand" else name
+        else:                                         # walking -> a different gait: must pass through stand
+            self._stopping = True                     # begin the controlled stop
+            self._pending = None if name == "stand" else name   # remember the follow-up gait unless the target is just stand
 
     def set_period(self, period_s: float) -> None:
         """Request a new cycle period for the walking gait (applied at the next phase wrap)."""
@@ -115,57 +115,58 @@ class ContactScheduler:
     # ------------------------------------------------------------------ tick
     def update(self, dt: float, landing_ok: Optional[np.ndarray] = None) -> np.ndarray:
         if self._delay > 0.0:
-            used = min(self._delay, dt)
-            self._delay -= used
+            used = min(self._delay, dt)               # consume as much of this tick as the delay needs
+            self._delay -= used                       # reduce the remaining delay
             self.t_in_state += used
-            dt -= used
-            if dt <= 1e-12:                       # still waiting: no events, all stance
+            dt -= used                                # whatever time is left over advances the gait normally
+            if dt <= 1e-12:                           # still waiting: no events, all stance
                 self.liftoff[:] = False
                 self.touchdown[:] = False
                 self.awaiting[:] = False
-                return self.stance
-        prev = self.phase
-        phase = (prev + dt / self._period) % 1.0
+                return self.stance                    # all feet stay down
+        
+        prev = self.phase                             # phase before this tick
+        phase = (prev + dt / self._period) % 1.0      # advance the phase by dt/period and wrap into [0, 1)
         period = self._period
-        if phase < prev and self._period_cmd is not None and self.gait.name != "stand":
-            period = self._period_cmd                  # phase wrapped: no leg is mid-swing
-        desired = self._desired(phase)
+        if phase < prev and self._period_cmd is not None and self.gait.name != "stand":   # phase wrapped and a new period was requested
+            period = self._period_cmd                 # phase wrapped: no leg is mid-swing
+        desired = self._desired(phase)                # nominal stance mask for the new phase
 
-        if self._stopping: # finish swings in progress, never start a new one
+        if self._stopping:                            # finish swings in progress, never start a new one
             still_swinging = (~self.stance) & (~desired)
-            new = ~still_swinging
+            new = ~still_swinging                     # everyone else in stance
         else:
-            new = desired
+            new = desired                             # normal operation: follow the nominal schedule
 
         # touchdown gate: a leg that would land this tick but has no confirmed contact parks the whole schedule
-        if landing_ok is not None:
-            blocked = (~self.stance) & new & ~np.asarray(landing_ok, dtype=bool)
-            if blocked.any():
-                self.liftoff = np.zeros(4, dtype=bool)
+        if landing_ok is not None:                    # None means "trust the nominal timing"
+            blocked = (~self.stance) & new & ~np.asarray(landing_ok, dtype=bool)   # swinging legs about to land without confirmed contact
+            if blocked.any():                         # at least one leg isn't ready to land
+                self.liftoff = np.zeros(4, dtype=bool)     # no events while frozen
                 self.touchdown = np.zeros(4, dtype=bool)
-                self.t_in_state += dt
-                self.awaiting = blocked
-                return self.stance
+                self.t_in_state += dt                 # time still passes
+                self.awaiting = blocked               # flag which legs we are waiting on
+                return self.stance                    # return early WITHOUT committing phase/stance: the schedule is frozen
             
-        self.awaiting = np.zeros(4, dtype=bool)
+        self.awaiting = np.zeros(4, dtype=bool)       # nobody is parked this tick
 
         # commit
-        self.phase, self._period = phase, period
+        self.phase, self._period = phase, period      # accept the new phase and (possibly new) period
 
-        self.liftoff = self.stance & ~new
-        self.touchdown = ~self.stance & new
-        changed = self.liftoff | self.touchdown
-        self.t_in_state = np.where(changed, 0.0, self.t_in_state + dt)
-        self.stance = new
+        self.liftoff = self.stance & ~new             # was in stance, now not: liftoff
+        self.touchdown = ~self.stance & new           # was in swing, now stance: touchdown
+        changed = self.liftoff | self.touchdown       # legs that switched state this tick
+        self.t_in_state = np.where(changed, 0.0, self.t_in_state + dt)   # reset timer on a transition, otherwise keep counting
+        self.stance = new                             # the new effective contact state
 
-        if self._stopping and self.stance.all():
-            next = self._pending
-            self._stopping, self._pending = False, None
-            self.gait, self.phase = self.gaits["stand"], 0.0
-            self._period, self._period_cmd = self.gaits["stand"].period_s, None
-            if next is not None:
-                self._start(next)
-        return self.stance
+        if self._stopping and self.stance.all():      # stop finished: all four feet are down
+            next = self._pending                      # gait queued behind the stop (note: shadows the builtin next())
+            self._stopping, self._pending = False, None   # leave the stopping state
+            self.gait, self.phase = self.gaits["stand"], 0.0   # switch to stand and reset the phase
+            self._period, self._period_cmd = self.gaits["stand"].period_s, None   # stand's period; drop any pending period request
+            if next is not None:                      # a follow-up gait was queued (X -> Y)
+                self._start(next)                     # start it from the fresh stand
+        return self.stance                            # effective contact state after this tick
 
     # ------------------------------------------------------------------ queries
     def swing_progress(self) -> np.ndarray:
@@ -178,33 +179,32 @@ class ContactScheduler:
         """Contact mask for MPC steps 0..n-1; step k is sampled at the start of its interval, t + k dt.
         Step 0 therefore equals the current contact state."""
         gait = self.gait
-        offset = np.asarray(gait.offsets)
+        offset = np.asarray(gait.offsets)             # per-leg phase offsets as an array
         curr_local_phase = (self.phase + offset) % 1.0
-        out = []
+        out = []                                      # result: one [FL, FR, BR, BL] row per MPC step
         for k in range(n):
             tau = k * dt
-            if tau < self._delay:
+            if tau < self._delay:                     # step falls inside the start delay -> all feet down
                 out.append([True] * 4)
                 continue
+
             tau_eff = tau - self._delay
-            if self._stopping:
+            if self._stopping:                        # winding down: predicted swings only finish, none start
                 remaining = np.where(curr_local_phase >= gait.duty, (1.0 - curr_local_phase) * self._period, 0.0)
-                swing = (~self.stance) & (tau_eff < remaining)
-                stance = ~swing
-            else:
+                swing = (~self.stance) & (tau_eff < remaining)   # leg is in swing now and its swing hasn't ended by tau_eff
+                stance = ~swing                       # everything else is in stance
+            else:                                     # normal gait
                 stance = ((self.phase + tau_eff / self._period + offset) % 1.0) < gait.duty
-            out.append([bool(s) for s in stance])
-        return out
+            out.append([bool(s) for s in stance])     # convert numpy bools to plain Python bools
+        return out                                    # N x 4 list of bools
 
     # ------------------------------------------------------------------ internals
     def _desired(self, phase: float) -> np.ndarray:
-        return ((phase + np.asarray(self.gait.offsets)) % 1.0) < self.gait.duty
+        return ((phase + np.asarray(self.gait.offsets)) % 1.0) < self.gait.duty   # nominal stance mask: local phase below duty = stance
 
     def _start(self, name: str, delay_s: float = 0.0) -> None:
-        # state is all-stance here (we only start from stand); a swing starting exactly at
-        # phase 0 shows up as a liftoff on the first update()
-        self.gait = self.gaits[name]
-        self.phase = 0.0
-        self._delay = max(float(delay_s), 0.0)
+        self.gait = self.gaits[name]                  # activate the new gait
+        self.phase = 0.0                              # always start at phase 0 (no leg mid-swing)
+        self._delay = max(float(delay_s), 0.0)        # optional start delay, never negative
         self._period = self._period_cmd if self._period_cmd is not None else self.gait.period_s
-        self._stopping, self._pending = False, None
+        self._stopping, self._pending = False, None   # clear any stop state

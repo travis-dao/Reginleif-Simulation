@@ -34,7 +34,7 @@ class SwingCoordinator:
         self.touchdown = touchdown
         self.lc = lc
         self._walk_gait = walk_gait
-        self._mpc_dt = float(mpc_dt)
+        self._mpc_dt = mpc_dt
         self._com_pred = com_pred_fn
         self._heading_rot2 = heading_rot2_fn
         self._gait_period = gait_period_fn

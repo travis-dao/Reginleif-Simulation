@@ -108,26 +108,25 @@ class StancePlanner:
     (when a push starts or ends) lives in the ContactScheduler / Core, not here."""
 
     def __init__(self, cfg: SwingConfig = SwingConfig(),
-                 omega: float = 12.0,      # tracking bandwidth [rad/s]
-                 a_max: float = 2.0,       # CoM acceleration clamp [m/s^2]
-                 v_max: float = 0.5):      # command clamp [m/s]
-        self.cfg = cfg                     # needs push_gain, max_push_n
+                 omega: float = 12.0,       # tracking bandwidth [rad/s]
+                 a_max: float = 2.0,        # CoM acceleration clamp [m/s^2]
+                 v_max: float = 0.5):       # command clamp [m/s]
+        self.cfg = cfg                      # needs push_gain, max_push_n
         self.omega, self.a_max, self.v_max = omega, a_max, v_max
-        self.v_cmd = np.zeros(2)           # target CoM velocity, world xy
-        self.shift = np.zeros(2)           # CoM displacement from the hold point
-        self.vel = np.zeros(2)             # filtered velocity reference
-        self.acc = np.zeros(2)             # filtered acceleration reference
+        self.v_cmd = np.zeros(2)            # target CoM velocity, world xy
+        self.com_displacement = np.zeros(2) # CoM displacement from the hold point
+        self.vel = np.zeros(2)              # filtered velocity reference
+        self.acc = np.zeros(2)              # filtered acceleration reference
 
     # ------------------------------------------------------------ commands
     def reset(self) -> None:
-        """Zero the reference (use at the start of a push and at handoff to WALK)."""
+        """Zero the reference"""
         self.v_cmd = np.zeros(2)
-        self.shift = np.zeros(2)
+        self.com_displacement = np.zeros(2)
         self.vel = np.zeros(2)
         self.acc = np.zeros(2)
 
     def set_command(self, vel_xy_w: np.ndarray) -> None:
-        """Target CoM velocity (world xy). Call whenever the input changes, or every tick."""
         self.v_cmd = self._clamp(vel_xy_w)
 
     def _clamp(self, v) -> np.ndarray:
@@ -137,32 +136,35 @@ class StancePlanner:
 
     # ------------------------------------------------------------ dynamics
     def _step(self, p, v, a, v_c, dt):
-        """One filter step. Shared by update() and predict() so previews match the real reference."""
+        """One filter step"""
         w = self.omega
-        a = a + (w * w * (v_c - v) - 2.0 * w * a) * dt
-        n = float(np.linalg.norm(a))
-        if n > self.a_max:
+
+        # discrete-time approximation -> (vel error correction + accel damp) * dt
+        a = a + ( w * w * (v_c - v) + -2.0 * w * a) * dt
+
+        n = float(np.linalg.norm(a))    # magnitude
+        if n > self.a_max:              # limit accel
             a = a * (self.a_max / n)
-        v = v + a * dt                     # semi-implicit Euler
-        p = p + v * dt
+        
+        v = v + a * dt      # v + a * dt
+        p = p + v * dt      # p + v * dt
         return p, v, a
 
     def update(self, dt_s: float) -> np.ndarray:
-        """Advance the reference one control tick; returns the current shift."""
-        self.shift, self.vel, self.acc = self._step(
-            self.shift, self.vel, self.acc, self.v_cmd, dt_s)
-        return self.shift
+        """Advance the reference one control tick; returns the current shift"""
+        self.com_displacement, self.vel, self.acc = self._step(self.com_displacement, self.vel, self.acc, self.v_cmd, dt_s)
+        return self.com_displacement
 
     # ------------------------------------------------------------ sampling
     def reference(self):
         """CoM reference (pos, vel, acc), world xy."""
-        return self.shift, self.vel, self.acc
+        return self.com_displacement, self.vel, self.acc
 
     def predict(self, t_ahead: float, v_cmd: Optional[np.ndarray] = None, h: float = 0.01):
         """(pos, vel) t_ahead seconds from now, assuming the command stays at v_cmd
         (default: the current one). Does not modify state."""
         v_c = self.v_cmd if v_cmd is None else self._clamp(v_cmd)
-        p, v, a = self.shift.copy(), self.vel.copy(), self.acc.copy()
+        p, v, a = self.com_displacement.copy(), self.vel.copy(), self.acc.copy()
         n = int(np.ceil(max(t_ahead, 0.0) / h))
         if n > 0:
             dt = t_ahead / n
