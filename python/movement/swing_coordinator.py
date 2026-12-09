@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
@@ -5,39 +6,38 @@ import numpy as np
 from .mpc import NUM_LEGS
 
 
+@dataclass(frozen=True)
+class FootContext:
+    """Core-side facts the coordinator needs, snapshotted by Core right before each call.
+    Replaces the old injected callables, so the coordinator never calls back into Core."""
+    heading_rot2: np.ndarray                    # (2, 2) heading frame -> world
+    period_latched: float                       # walk-gait period actually in effect [s]
+    com_pred: Callable[[float], np.ndarray]     # t_ahead -> (2,) predicted CoM xy; only valid during the call
+
+
+@dataclass(frozen=True)
+class FootPlan:
+    """Result of announce_targets: what build_problem needs, passed explicitly."""
+    planned: np.ndarray     # (4,) bool: landing target already planned
+    target: np.ndarray      # (4, ...) swing landing targets (copy of swing.target)
+
+
 class SwingCoordinator:
     """Owns everything about where the feet go: planning each swing (at liftoff and ahead of the
     MPC horizon), tracking the swing reference, the retry path while awaiting contact, and the
     per-foot bookkeeping (_planned, anchor_w, swing_err).
 
-    Core still decides *when* (mode machine, gait command); this decides *where*.
-    Core-owned things it needs are injected as callables so it never imports Core or Mode:
-      com_pred_fn(tick, t_ahead)  -> (2,) predicted CoM xy at t_ahead
-      heading_rot2_fn()           -> (2, 2) heading frame -> world
-      gait_period_fn(latched)     -> walk-gait period [s]
+    Core decides *when* (mode machine, gait command) and passes what it knows per call in a
+    FootContext; this decides *where*. It never imports or calls back into Core.
     """
 
-    def __init__(
-        self,
-        scheduler,
-        swing,
-        touchdown,
-        lc,
-        walk_gait: str,
-        mpc_dt: float,
-        com_pred_fn: Callable,
-        heading_rot2_fn: Callable[[], np.ndarray],
-        gait_period_fn: Callable[..., float],
-    ):
+    def __init__(self, scheduler, swing, touchdown, lc, walk_gait: str, mpc_dt: float):
         self.scheduler = scheduler
         self.swing = swing
         self.touchdown = touchdown
         self.lc = lc
         self._walk_gait = walk_gait
         self._mpc_dt = mpc_dt
-        self._com_pred = com_pred_fn
-        self._heading_rot2 = heading_rot2_fn
-        self._gait_period = gait_period_fn
 
         # legs whose landing target is already planned; cleared at touchdown
         self.planned = np.zeros(NUM_LEGS, dtype=bool)
@@ -54,13 +54,12 @@ class SwingCoordinator:
         self.anchor_w = foot_w.copy()
 
     # ------------------------------------------------------------------ planning
-    def _plan_swing(self, tick, i: int, T_swing: float, T_stance: float, t_td: float) -> None:
+    def _plan_swing(self, tick, ctx: FootContext, i: int, T_swing: float, T_stance: float, t_td: float) -> None:
         """Plan leg i's swing (start, Raibert target, ground z). t_td = time until touchdown."""
-        Rz2 = self._heading_rot2()
-        com_pred = self._com_pred(tick, t_td)
+        com_pred = ctx.com_pred(t_td)
         others = [j for j in np.flatnonzero(self.scheduler.stance) if j != i]
         z_g = float(tick.foot_w[others, 2].mean()) if others else float(tick.foot_w[i, 2])
-        hip_xy = com_pred + Rz2 @ self.lc.nominal_foot_body_m(i)[:2]
+        hip_xy = com_pred + ctx.heading_rot2 @ self.lc.nominal_foot_body_m(i)[:2]
 
         # target slightly below the ground estimate: the foot arrives with a little force instead
         # of hovering at zero force where the contact detector flickers
@@ -68,22 +67,23 @@ class SwingCoordinator:
                          z_g - self.touchdown.cfg.overshoot_m, T_swing, T_stance)
         self.planned[i] = True
 
-    def announce_targets(self, tick, landing: List[Optional[int]]) -> None:
+    def announce_targets(self, tick, ctx: FootContext, landing: List[Optional[int]]) -> FootPlan:
         """For every leg that is down now but will swing and land inside the MPC horizon (this
         includes the push, when the foot is still down), store its landing target. Re-done every
-        solve so it follows the current command."""
+        solve so it follows the current command. Returns the plan the MPC problem is built from."""
         gait = self.scheduler.gaits[self._walk_gait]
-        period = self._gait_period(latched=True)
-        T_swing, T_stance = (1.0 - gait.duty) * period, gait.duty * period
+        T_swing = (1.0 - gait.duty) * ctx.period_latched
+        T_stance = gait.duty * ctx.period_latched
         for i in range(NUM_LEGS):
             if not self.scheduler.stance[i]:                 # already swinging: planned at liftoff
                 continue
             if landing[i] is not None:
-                self._plan_swing(tick, i, T_swing, T_stance, landing[i] * self._mpc_dt)
+                self._plan_swing(tick, ctx, i, T_swing, T_stance, landing[i] * self._mpc_dt)
                 self.swing.announce(i)
+        return FootPlan(planned=self.planned.copy(), target=np.array(self.swing.target, copy=True))
 
     # ------------------------------------------------------------------ per tick
-    def update(self, tick) -> Tuple[np.ndarray, np.ndarray]:
+    def update(self, tick, ctx: FootContext) -> Tuple[np.ndarray, np.ndarray]:
         """Returns (p_ref, v_ref) in world; only meaningful for legs that are in swing."""
         for i in np.flatnonzero(self.scheduler.touchdown):          # swing finished (contact confirmed)
             self.swing.end(i)
@@ -95,11 +95,11 @@ class SwingCoordinator:
             g = self.scheduler.gait
             T_swing, T_stance = self.scheduler.swing_time_s, g.duty * self.scheduler.period_s
             for i in np.flatnonzero(self.scheduler.liftoff):
-                self._plan_swing(tick, int(i), T_swing, T_stance, t_td=T_swing)
+                self._plan_swing(tick, ctx, int(i), T_swing, T_stance, t_td=T_swing)
                 self.touchdown.on_liftoff(i)
 
         def plan_retry(i, T):
-            self._plan_swing(tick, i, T, 0.0, t_td=T)
+            self._plan_swing(tick, ctx, i, T, 0.0, t_td=T)
 
         p_ref, v_ref = tick.foot_w.copy(), np.zeros((NUM_LEGS, 3))
         prog = self.scheduler.swing_progress()

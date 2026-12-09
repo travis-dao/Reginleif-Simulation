@@ -13,7 +13,7 @@ from .contact_scheduler import ContactScheduler
 from .planners import SwingPlanner, StancePlanner
 from .com_reference import CoMReference
 from .touchdown import TouchdownMonitor
-from .swing_coordinator import SwingCoordinator
+from .swing_coordinator import SwingCoordinator, FootContext
 from .command import BodyCommand
 
 from .util.frame import rot_from_rpy, foot_pos_world
@@ -90,9 +90,6 @@ class Core:
         self.feet = SwingCoordinator(
             scheduler=self.scheduler, swing=self.swing, touchdown=self.touchdown, lc=self.lc,
             walk_gait=walk_gait, mpc_dt=mpc.cfg.dt,
-            com_pred_fn=self._predict_com,
-            heading_rot2_fn=self._heading_rot2,
-            gait_period_fn=self._gait_period,
         )
 
     @property
@@ -182,7 +179,7 @@ class Core:
         self._update_foot_placement_cmd()
         landing_ok = self.touchdown.track(tick.dt)
         self.scheduler.update(tick.dt, landing_ok=landing_ok)
-        swing_p, swing_v = self.feet.update(tick)
+        swing_p, swing_v = self.feet.update(tick, self._foot_ctx(tick))
         self.body.update(tick.dt)
         res = self._step_solve(tick)
         self._publish(swing_p, swing_v)
@@ -210,10 +207,10 @@ class Core:
 
         contact = self._contact_horizon()
         landing = landing_steps(contact)
-        self.feet.announce_targets(tick, landing)   # side effects: sets feet.planned and the swing targets
-        problem = build_problem(                    # ...which build_problem reads, so it must come after
+        plan = self.feet.announce_targets(tick, self._foot_ctx(tick), landing)
+        problem = build_problem(
             self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body, self.yaw_des, self._com_at,
-            contact, landing, self.feet.planned, self.swing.target,
+            contact, landing, plan.planned, plan.target,
         )
         return self.mpc_runner.solve(problem)
 
@@ -301,3 +298,12 @@ class Core:
         if self.mode in (Mode.PUSH, Mode.WALK):
             return self._com_at(t_ahead)[0]
         return tick.s0.pos[:2] + tick.s0.linear_vel[:2] * t_ahead # pos + vel * dt
+
+    def _foot_ctx(self, tick: Tick) -> FootContext:
+        """Snapshot of what the SwingCoordinator needs; build it right before each call so it sees
+        the post-mode-update, post-scheduler state"""
+        return FootContext(
+            heading_rot2=self._heading_rot2(),
+            period_latched=self._gait_period(latched=True),
+            com_pred=lambda t: self._predict_com(tick, t),
+        )
