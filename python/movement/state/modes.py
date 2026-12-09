@@ -35,7 +35,7 @@ class StandMode(ModeState):
     def update(self, core, tick):
         sch = core.scheduler
         ready = core.t_engaged >= core.ramp_s and sch.is_standing and not sch.is_stopping and sch.stance.all()
-        return Mode.PUSH if (core.moving and ready) else None
+        return Mode.PUSH if (tick.motion.moving and ready) else None
 
 
 class PushMode(ModeState):
@@ -43,19 +43,19 @@ class PushMode(ModeState):
     tracks_command = True
 
     def enter(self, core, tick):
-        core.com.begin_push(core.v_goal_w())
-        core.gait.start_walk(core.speed, delay_s=core.push_s)
+        core.com.begin_push(tick.motion.v_world)
+        core.gait.start_walk(tick.motion.speed, delay_s=core.push_s)
         core.feet.clear_planned()
 
     def update(self, core, tick):
-        core.com.update_push(tick.dt, core.v_goal_w())
+        core.com.update_push(tick.dt, tick.motion.v_world)
         return Mode.WALK if core.scheduler.start_in_s <= tick.dt else None
 
     def exit(self, core, tick):
         core.com.end_push()
 
     def predict_com(self, core, tick, t_ahead):
-        return core.com_at(t_ahead)[0]
+        return core.com_at(tick, t_ahead)[0]
 
 
 class WalkMode(ModeState):
@@ -66,8 +66,8 @@ class WalkMode(ModeState):
         core.feet.set_anchor(tick.foot_w)
 
     def update(self, core, tick):
-        core.com.step_walk(tick.dt, core.v_goal_w(), core.holding, tick.s0.pos[:2])
-        core.gait.update(core.moving, core.speed)
+        core.com.step_walk(tick.dt, tick.motion.v_world, core.holding, tick.s0.pos[:2])
+        core.gait.update(tick.motion.moving, tick.motion.speed)
         sch = core.scheduler
         return Mode.STAND if (sch.is_standing and sch.stance.all()) else None
 
@@ -75,7 +75,7 @@ class WalkMode(ModeState):
         core.com.stop()
 
     def predict_com(self, core, tick, t_ahead):
-        return core.com_at(t_ahead)[0]
+        return core.com_at(tick, t_ahead)[0]
 
     def walk_ref(self, core):
         return (core.com.ref_xy.copy(), core.com.v_ref.copy(), core.feet.anchor_w.copy())

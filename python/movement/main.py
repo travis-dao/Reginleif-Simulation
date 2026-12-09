@@ -102,7 +102,7 @@ def sim():
                 state_visualizer.update(
                     mode=core.mode,
                     state=core.state,
-                    z_des=core.body.z_ref,
+                    z_des=core.body_cmd.z_ref,
                     f_world=core.mpc_runner._f_world,
                 )
 

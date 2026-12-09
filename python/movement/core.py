@@ -21,11 +21,11 @@ from .trajectory.touchdown import TouchdownMonitor
 from .trajectory.swing_coordinator import SwingCoordinator, FootContext
 
 from .command.body_command import BodyCommand
+from .command.motion_command import MotionCommand, MotionSnap
 
-from .util.frame import rot_from_rpy, foot_pos_world
-from .util.math import wrap
-from .util.const import EPSILON
+from .util.frame import foot_pos_world
 from .sensors.contact import FootContactDetector
+
 
 @dataclass(frozen=True)
 class Tick:
@@ -33,6 +33,8 @@ class Tick:
     dt: float
     s0: State
     foot_w: np.ndarray      # (4, 3) measured foot positions, world
+    motion: MotionSnap      # frozen view of the motion command (velocity, yaw, heading rotation)
+
 
 class Core:
     def __init__(
@@ -59,17 +61,13 @@ class Core:
         # commands
         self.cmd = self.lc.cmd                 # LegCommand: written here, read by the LegController (shared object)
         self.body_cmd = BodyCommand()
-        self.yaw_des = 0.0
-        self.vel_cmd = np.zeros(2)                   # commanded velocity, heading frame [m/s]
-        self.vel_limit = float(vel_limit_mps)
+        self.motion_cmd = MotionCommand(vel_limit_mps)
         self.push_s = float(push_s)
 
-        # gait stuff
+        # gait + trajectory
+        self.swing = SwingPlanner()
         self.scheduler = ContactScheduler()
         self.gait = GaitPolicy(self.scheduler, self.swing, walk_gait, period_range_s)
-
-        # trajectory stuff
-        self.swing = SwingPlanner()
         self.com = CoMReference(
             StancePlanner(omega=5.0 / push_s, a_max=2.0, v_max=vel_limit_mps),
             walk_accel_mps2=walk_acc_mps2,
@@ -102,7 +100,7 @@ class Core:
         self.touchdown.sense(data) # call sense() before update()
 
     def set_measured_contact(self, contact, normal_force=None) -> None:
-        self.touchdown.feed(contact, normal_force)
+        self.touchdown.feed(contact, normal_force) # NOTE: not called right now
 
     # ------------------------------------------------------------------ commands
     def set_height(self, z_m: float) -> None:
@@ -115,20 +113,7 @@ class Core:
         """Command a body velocity (heading frame: x forward, y left) in m/s.
         Nonzero from STAND starts PUSH -> WALK (once the MPC force ramp has finished);
         zero while walking stops the gait and returns to STAND. Speed is clamped to vel_limit"""
-        v = np.asarray(vel_xy_mps, dtype=float).reshape(2).copy()
-        n = float(np.linalg.norm(v))
-        if n > self.vel_limit:
-            v *= self.vel_limit / n
-        self.vel_cmd = v
-
-    @property
-    def moving(self) -> bool:
-        return not self.touchdown.fault and float(np.linalg.norm(self.vel_cmd)) > EPSILON
-
-    @property
-    def speed(self) -> float:
-        """Commanded speed [m/s]; zero when stopped"""
-        return float(np.linalg.norm(self.vel_cmd)) if self.moving else 0.0
+        self.motion_cmd.set_velocity(vel_xy_mps)
 
     @property
     def holding(self) -> bool:
@@ -150,7 +135,7 @@ class Core:
         return z
 
     def engage(self) -> None:
-        self.yaw_des = self.state.yaw
+        self.motion_cmd.engage(self.state.yaw)
         self.com.engage(self.state.pos[:2])
         self.t_engaged = 0.0
         self.mpc_runner.reset()
@@ -159,10 +144,6 @@ class Core:
     def estimate(self, dt_s: float, imu: ImuData) -> State:
         self.state = self.estimator.update(dt_s, imu)
         return self.state
-    
-    def _heading_rot2(self) -> np.ndarray:
-        """2x2 rotation heading frame -> world; cuz only care about xy plane"""
-        return rot_from_rpy(np.array([0.0, 0.0, self.yaw_des]))[:2, :2]
 
     # ------------------------------------------------------------------ tick
     def _begin_tick(self, dt_s: float) -> Tick:
@@ -171,14 +152,14 @@ class Core:
         self.t_engaged += dt_s
         self.mpc_runner.advance(dt_s)
         s0 = self.state
-        self.yaw_des = s0.yaw + wrap(self.yaw_des - s0.yaw)    # same 2*pi branch as the measured yaw
-        return Tick(dt_s, s0, foot_pos_world(s0, self.lc.foot_pos_body_m()))
+        motion = self.motion_cmd.begin_tick(s0.yaw, inhibit=self.touchdown.fault)  # unwraps yaw_des to s0.yaw's branch
+        return Tick(dt_s, s0, foot_pos_world(s0, self.lc.foot_pos_body_m()), motion)
 
     def update(self, dt_s: float) -> Optional[MPCResult]:
         tick = self._begin_tick(dt_s) # frozen state for this dt
 
         self._update_mode(tick)
-        self._update_foot_placement_cmd()
+        self._update_foot_placement_cmd(tick)
 
         landing_ok = self.touchdown.track(tick.dt)
         self.scheduler.update(tick.dt, landing_ok=landing_ok)           # update contact
@@ -201,7 +182,7 @@ class Core:
         cmd.walk_ref = self._state.walk_ref(self)
         cmd.f_world = self.mpc_runner.f_world.copy()
         cmd.force_ramp = self._force_ramp()
-    
+
     def _force_ramp(self) -> float:
         return min(1.0, self.t_engaged / self.ramp_s) if self.ramp_s > 0 else 1.0 # engaging mpc forces
 
@@ -214,18 +195,13 @@ class Core:
         landing = landing_steps(contact)
         plan = self.feet.announce_targets(tick, self._foot_ctx(tick), landing)
         problem = build_problem(
-            self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body_cmd, self.yaw_des, self.com_at,
+            self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body_cmd, tick.motion.yaw,
+            lambda t: self.com_at(tick, t),
             contact, landing, plan.planned, plan.target,
         )
         return self.mpc_runner.solve(problem)
 
     # ------------------------------------------------------------------ mode machine
-    def v_goal_w(self) -> np.ndarray:
-        """Commanded velocity in the world frame (zero when stopped)"""
-        if not self.moving:
-            return np.zeros(2)
-        return self._heading_rot2() @ self.vel_cmd
-
     def _update_mode(self, tick: Tick) -> None:
         next = self._state.update(self, tick)
         if next is not None and next != self.mode: # new mode -> exit current and enter next
@@ -234,15 +210,15 @@ class Core:
             self._state = self._modes[next]
             self._state.enter(self, tick)
 
-    def _update_foot_placement_cmd(self) -> None:
-        self.swing.vel_cmd = self.v_goal_w() if self._state.tracks_command else np.zeros(2)
+    def _update_foot_placement_cmd(self, tick: Tick) -> None:
+        self.swing.vel_cmd = tick.motion.v_world if self._state.tracks_command else np.zeros(2)
 
-    def _predict_com(self, tick, t_ahead):
+    def _predict_com(self, tick: Tick, t_ahead: float):
         return self._state.predict_com(self, tick, t_ahead)
 
     # ------------------------------------------------------------------ CoM reference
-    def com_at(self, t_ahead: float):
-        return self.com.at(t_ahead, self.v_goal_w(), self.holding, self.scheduler.start_in_s)
+    def com_at(self, tick: Tick, t_ahead: float):
+        return self.com.at(t_ahead, tick.motion.v_world, self.holding, self.scheduler.start_in_s)
 
     # ------------------------------------------------------------------ contacts / feet
     def _contact_horizon(self) -> List[List[bool]]:
@@ -252,7 +228,7 @@ class Core:
         """Snapshot of what the SwingCoordinator needs; build it right before each call so it sees
         the post-mode-update, post-scheduler state"""
         return FootContext(
-            heading_rot2=self._heading_rot2(),
-            period_latched=self.gait.period(self.speed, latched=True),
+            heading_rot2=tick.motion.rot2,
+            period_latched=self.gait.period(tick.motion.speed, latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
         )
