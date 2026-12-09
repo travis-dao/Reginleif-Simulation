@@ -7,7 +7,7 @@ from .util.frame import leg_to_body_frame, rot_from_rpy, vec3_to_np
 from .util.leg_config import *
 from .util.kinematics import FK, LegDriver
 from .util.const import *
-from .mpc import State
+from .mpc.mpc import State
 
 def _z4(): return np.zeros((4, 3))
 

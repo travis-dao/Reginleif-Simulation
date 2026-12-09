@@ -3,7 +3,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from .mpc import NUM_LEGS
+from ..mpc.mpc import NUM_LEGS
 
 
 @dataclass(frozen=True)

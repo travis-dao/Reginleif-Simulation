@@ -47,7 +47,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from .util.math import bump, minjerk
+from ..util.math import bump, minjerk
 
 
 # =============================================================================== swing

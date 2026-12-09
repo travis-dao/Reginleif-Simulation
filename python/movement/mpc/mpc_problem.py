@@ -7,7 +7,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .command import BodyCommand
+from ..command.body_command import BodyCommand
 from .mpc import MPCProblem, State, NX, IDX_THETA, IDX_POS, IDX_VEL, IDX_G, NUM_LEGS
 
 __all__ = ["landing_steps", "reference", "foot_rel_pos", "build_problem"]

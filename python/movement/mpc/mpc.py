@@ -17,7 +17,7 @@ import numpy as np
 import osqp
 import scipy.sparse as sp
 
-from .util.const import G
+from ..util.const import G
 
 # ----------------------------------------------------------------------------
 # srb_model

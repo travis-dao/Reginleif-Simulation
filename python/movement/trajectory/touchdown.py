@@ -4,7 +4,7 @@ from typing import Callable, Optional, Tuple
 
 import numpy as np
 
-from .mpc import NUM_LEGS
+from ..mpc.mpc import NUM_LEGS
 
 
 class TD(IntEnum):

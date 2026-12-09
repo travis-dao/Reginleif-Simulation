@@ -2,7 +2,7 @@ from typing import Tuple
 
 import numpy as np
 
-from .util.const import EPSILON
+from ..util.const import EPSILON
 
 
 class GaitPolicy:

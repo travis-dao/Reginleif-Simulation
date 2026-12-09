@@ -13,8 +13,8 @@ PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
 from movement import *
-import util, config
-from util import Logger
+from sim import util, config
+from sim.util import Logger
 from input import StateVisualizer
 
 LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"

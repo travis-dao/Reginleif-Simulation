@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .util.math import slew
+from ..util.math import slew
 
 @dataclass
 class BodyCommandConfig:

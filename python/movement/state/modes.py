@@ -4,7 +4,7 @@ from typing import Optional, Tuple, TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
-    from .core import Core, Tick
+    from ..core import Core, Tick
 
 
 class Mode(IntEnum):

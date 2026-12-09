@@ -1,22 +1,26 @@
 from typing import List, Optional, Tuple
 from dataclasses import dataclass
-from enum import IntEnum
 
 import numpy as np
 
 from .leg_controller import LegController
-from .mpc import MPC, MPCResult, State
-from .mpc_problem import build_problem, landing_steps
-from .mpc_runner import MPCRunner
-from .state_estimator import StateEstimator, EstimatorConfig, ImuData
-from .contact_scheduler import ContactScheduler
-from .planners import SwingPlanner, StancePlanner
-from .com_reference import CoMReference
-from .touchdown import TouchdownMonitor
-from .swing_coordinator import SwingCoordinator, FootContext
-from .command import BodyCommand
-from .modes import Mode, ModeState, make_modes
-from .gait_policy import GaitPolicy
+from .trajectory.com_reference import CoMReference
+
+from .mpc.mpc import MPC, MPCResult, State
+from .mpc.mpc_problem import build_problem, landing_steps
+from .mpc.mpc_runner import MPCRunner
+
+from .state.state_estimator import StateEstimator, EstimatorConfig, ImuData
+from .state.modes import Mode, ModeState, make_modes
+
+from .gait.contact_scheduler import ContactScheduler
+from .gait.gait_policy import GaitPolicy
+
+from .trajectory.planners import SwingPlanner, StancePlanner
+from .trajectory.touchdown import TouchdownMonitor
+from .trajectory.swing_coordinator import SwingCoordinator, FootContext
+
+from .command.body_command import BodyCommand
 
 from .util.frame import rot_from_rpy, foot_pos_world
 from .util.math import wrap
@@ -73,9 +77,9 @@ class Core:
             stance_fn=self.lc.stance_flags
         ))
         self.state: State = self.estimator.state
-        self._modes = make_modes()    # all modes = stand, push, walk
-        self.mode = Mode.STAND # current mode
-        self._state: ModeState = self._modes[self.mode] # mode -> state
+        self._modes = make_modes()                      # all modes = stand, push, walk
+        self.mode = Mode.STAND                          # current mode
+        self._state: ModeState = self._modes[self.mode] # mode -> move_ state
 
         # walking
         self.vel_cmd = np.zeros(2)                   # commanded velocity, heading frame [m/s]

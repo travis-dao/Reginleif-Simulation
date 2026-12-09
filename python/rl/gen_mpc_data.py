@@ -22,7 +22,7 @@ PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
 from python.movement.leg_controller import LegController
-from python.movement.mpc import MPC, MPCConfig
+from python.movement.mpc.mpc import MPC, MPCConfig
 from python.movement.core import Core
 from python.movement.imu import Imu
 from rl.config import OBS, NUM_JOINTS, Q_DEFAULT_PATH
