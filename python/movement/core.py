@@ -6,6 +6,7 @@ import numpy as np
 
 from .leg_controller import LegController
 from .mpc import MPC, MPCProblem, MPCResult, State, NX, NUM_LEGS, IDX_THETA, IDX_POS, IDX_OMEGA, IDX_VEL, IDX_G
+from .mpc_problem import *
 from .state_estimator import StateEstimator, EstimatorConfig, ImuData
 from .contact_scheduler import ContactScheduler
 from .planners import SwingPlanner, StancePlanner
@@ -203,15 +204,15 @@ class Core:
             return self.last_result
         self._t_since, self._force_solve = 0.0, False
 
-        s0 = tick.s0
-        self.yaw_des = s0.yaw + wrap(self.yaw_des - s0.yaw)
-        x_ref = self._reference(s0)
-        contact = self._contact_horizon()
-        landing = self._landing_steps(contact)
-        self._announce_targets(tick, contact, landing)
-        feet = self._foot_rel_pos(tick, x_ref, contact, landing)
+        self.yaw_des = tick.s0.yaw + wrap(self.yaw_des - tick.s0.yaw)
 
-        res = self.mpc.solve(MPCProblem(x0=s0, x_ref=x_ref, foot_rel_pos=feet, contact=contact))
+        x_ref = reference(self.mpc.N, tick.dt, tick.s0, self.body, self.yaw_des, self._com_at)
+        contact = self._contact_horizon()
+        landing = landing_steps(contact)
+        self._announce_targets(tick, landing)
+        feet = foot_rel_pos(self.mpc.N, tick.s0.pos, tick.foot_w, x_ref, contact, landing, self._planned, self.swing.target)
+
+        res = self.mpc.solve(MPCProblem(x0=tick.s0, x_ref=x_ref, foot_rel_pos=feet, contact=contact))
         self.last_result = res
         if res.success:                             # on failure keep the last good forces
             self._f_world = res.u0.foot_ground_force.copy()
@@ -289,38 +290,10 @@ class Core:
     # ------------------------------------------------------------------ CoM reference
     def _com_at(self, t_ahead: float):
         return self.com.at(t_ahead, self._v_goal_w(), self._holding, self.scheduler.start_in_s)
-    
-    def _reference(self, s0: State) -> List[np.ndarray]:
-        out = []
-        b = self.body
-        for k in range(self.mpc.N):
-            x = np.zeros(NX)
-            x[IDX_THETA:IDX_THETA + 3] = [b.roll_ref, b.pitch_ref, self.yaw_des]
-            p, v = self._com_at((k + 1) * self.mpc.cfg.dt)
-            x[IDX_POS:IDX_POS + 3] = [p[0], p[1], b.z_ref]
-            x[IDX_VEL:IDX_VEL + 2] = v
-            x[IDX_G] = s0.g
-            out.append(x)
-        return out
 
     # ------------------------------------------------------------------ contacts / feet
     def _contact_horizon(self) -> List[List[bool]]:
         return self.scheduler.contact_horizon(self.mpc.N, self.mpc.cfg.dt)
-
-    @staticmethod
-    def _landing_steps(contact: List[List[bool]]) -> List[Optional[int]]:
-        """Per leg: the first horizon step at which the leg is in stance again after having been in
-        the air (None if it does not land inside the horizon). Includes the push, when the foot is
-        still down but already previewed as lifting off."""
-        landing: List[Optional[int]] = [None] * NUM_LEGS
-        left = [False] * NUM_LEGS
-        for k, row in enumerate(contact):
-            for i in range(NUM_LEGS):
-                if not row[i]:
-                    left[i] = True
-                elif left[i] and landing[i] is None:
-                    landing[i] = k
-        return landing
 
     def _plan_swing(self, tick: Tick, i: int, T_swing: float, T_stance: float, t_td: float) -> None:
         """Plan leg i's swing (start, Raibert target, ground z). t_td = time until touchdown."""
@@ -338,35 +311,20 @@ class Core:
         self.swing.begin(i, tick.foot_w[i], hip_xy, tick.s0.linear_vel[:2], z_g - self.touchdown.cfg.overshoot_m, T_swing, T_stance)
         self._planned[i] = True
 
-    def _announce_targets(self, tick: Tick, contact: List[List[bool]], landing: List[Optional[int]]) -> None:
+    def _announce_targets(self, tick: Tick, landing: List[Optional[int]]) -> None:
         """For every leg that is down now but will swing and land inside the MPC horizon (this
         includes the push, when the foot is still down), store its landing target. Re-done every
         solve so it follows the current command."""
-        g = self.scheduler.gaits[self._walk_gait]
+        gait = self.scheduler.gaits[self._walk_gait]
         period = self._gait_period(latched=True)
-        T_swing, T_stance = (1.0 - g.duty) * period, g.duty * period
-        dt = self.mpc.cfg.dt
+        T_swing, T_stance = (1.0 - gait.duty) * period, gait.duty * period
         for i in range(NUM_LEGS):
             if not self.scheduler.stance[i]:                 # already swinging: planned at liftoff
                 continue
             if landing[i] is not None:
                 # announce next swing
-                self._plan_swing(tick, i, T_swing, T_stance, landing[i] * dt)
+                self._plan_swing(tick, i, T_swing, T_stance, landing[i] * self.mpc.cfg.dt)
                 self.swing.announce(i)
-
-    def _foot_rel_pos(self, tick: Tick, x_ref: List[np.ndarray], contact: List[List[bool]], landing: List[Optional[int]]) -> List[np.ndarray]:
-        """Stance feet: measured world position (true lever arms). A planned foot that is (or will
-        be) in the air at some earlier horizon step and is in stance again at step k lands at its
-        planned swing target. This also covers the push phase, when the foot is still down."""
-        out = []
-        for k in range(self.mpc.N):
-            com = tick.s0.pos if k == 0 else x_ref[k - 1][IDX_POS:IDX_POS + 3]
-            rel = tick.foot_w - com
-            for i in range(NUM_LEGS):
-                if contact[k][i] and self._planned[i] and landing[i] is not None and k >= landing[i]:
-                    rel[i] = self.swing.target[i] - com
-            out.append(rel)
-        return out
 
     def _update_swing(self, tick: Tick) -> Tuple[np.ndarray, np.ndarray]:
         for i in np.flatnonzero(self.scheduler.touchdown):          # swing finished (contact confirmed)

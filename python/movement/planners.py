@@ -53,7 +53,7 @@ from .util.math import bump, minjerk
 # =============================================================================== swing
 @dataclass
 class SwingConfig:
-    step_height_m: float = 0.06      # peak foot clearance above the straight start->end line
+    step_height_m: float = 0.08      # peak foot clearance above the straight start->end line
     step_length_m: float = 0.10      # nominal stride (landing -> liftoff, body frame); sets the gait period
     max_step_m: float = 0.12         # max horizontal distance of the target from the neutral foot
     k_raibert_s: float = 0.03        # velocity-error foot placement gain [s]
