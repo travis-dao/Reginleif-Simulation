@@ -5,7 +5,7 @@ from enum import IntEnum
 import numpy as np
 
 from .leg_controller import LegController
-from .mpc import MPC, MPCResult, State, NUM_LEGS
+from .mpc import MPC, MPCResult, State
 from .mpc_problem import build_problem, landing_steps
 from .mpc_runner import MPCRunner
 from .state_estimator import StateEstimator, EstimatorConfig, ImuData
@@ -15,7 +15,8 @@ from .com_reference import CoMReference
 from .touchdown import TouchdownMonitor
 from .swing_coordinator import SwingCoordinator, FootContext
 from .command import BodyCommand
-from .modes import Mode, ModeState, MODES
+from .modes import Mode, ModeState, make_modes
+from .gait_policy import GaitPolicy
 
 from .util.frame import rot_from_rpy, foot_pos_world
 from .util.math import wrap
@@ -72,7 +73,7 @@ class Core:
             stance_fn=self.lc.stance_flags
         ))
         self.state: State = self.estimator.state
-        self._modes = MODES    # all modes = stand, push, walk
+        self._modes = make_modes()    # all modes = stand, push, walk
         self.mode = Mode.STAND # current mode
         self._state: ModeState = self._modes[self.mode] # mode -> state
 
@@ -80,8 +81,7 @@ class Core:
         self.vel_cmd = np.zeros(2)                   # commanded velocity, heading frame [m/s]
         self.vel_limit = float(vel_limit_mps)
         self.push_s = float(push_s)
-        self.walk_gait = walk_gait
-        self._period_range = (float(period_range_s[0]), float(period_range_s[1]))
+        self.gait = GaitPolicy(self.scheduler, self.swing, walk_gait, period_range_s)
 
         self.feet = SwingCoordinator(
             scheduler=self.scheduler, swing=self.swing, touchdown=self.touchdown, lc=self.lc,
@@ -120,6 +120,11 @@ class Core:
     @property
     def moving(self) -> bool:
         return not self.touchdown.fault and float(np.linalg.norm(self.vel_cmd)) > EPSILON
+
+    @property
+    def speed(self) -> float:
+        """Commanded speed [m/s]; zero when stopped"""
+        return float(np.linalg.norm(self.vel_cmd)) if self.moving else 0.0
 
     @property
     def holding(self) -> bool:
@@ -231,46 +236,6 @@ class Core:
 
     def _predict_com(self, tick, t_ahead):
         return self._state.predict_com(self, tick, t_ahead)
-        
-    def update_gait_command(self) -> None:
-        """Gait speed follows the command (latched at phase wrap); a zero command stops the gait"""
-        scheduler = self.scheduler
-        if self.moving:
-            scheduler.set_period(self.gait_period())
-        if self.moving and scheduler.is_stopping:          # new command while stopping: keep walking
-            scheduler.set_gait(self.walk_gait)
-        elif not self.moving and not scheduler.is_stopping and scheduler.is_walking:
-            scheduler.set_gait("stand")                    # swings finish, then the scheduler -> stand
-
-    def gait_period(self, latched: bool = False) -> float:
-        """Walk-gait period for the commanded speed.
-        latched=True: the period actually in effect (the scheduler only adopts a new one at phase wrap),
-        which is what the MPC preview and announced swings must assume"""
-        sch = self.scheduler
-        if latched and sch.gait.name == self.walk_gait:
-            return sch.period_s
-        g = sch.gaits[self.walk_gait]
-        speed = float(np.linalg.norm(self.v_goal_w()))
-        if speed < EPSILON:
-            return g.period_s
-        return float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self._period_range))
-
-    def _begin_push(self, v_w):
-        self.com.begin_push(v_w)
-        self.scheduler.set_period(self.gait_period())
-        self.scheduler.set_gait(self.walk_gait, delay_s=self.push_s)
-        self.feet.clear_planned()
-        self.mode = Mode.PUSH
-
-    def _end_push(self, tick):
-        self.com.end_push()
-        self.feet.set_anchor(tick.foot_w)
-        self.mode = Mode.WALK
-
-    def _maybe_return_to_stand(self):
-        if self.scheduler.is_standing and self.scheduler.stance.all():
-            self.com.stop()
-            self.mode = Mode.STAND
 
     # ------------------------------------------------------------------ CoM reference
     def com_at(self, t_ahead: float):
@@ -285,6 +250,6 @@ class Core:
         the post-mode-update, post-scheduler state"""
         return FootContext(
             heading_rot2=self._heading_rot2(),
-            period_latched=self.gait_period(latched=True),
+            period_latched=self.gait.period(self.speed, latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
         )
