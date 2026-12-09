@@ -1,4 +1,4 @@
-from .core import Core, Mode
+from .core import Core, CoreConfig
 from .gait.contact_scheduler import ContactScheduler, GAITS
 from .mpc.mpc import State, Input, MPCProblem, MPCResult, MPCConfig, MPC
 from .mpc.mpc import IDX_THETA, IDX_POS, IDX_OMEGA, IDX_VEL, IDX_G

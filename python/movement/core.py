@@ -35,51 +35,53 @@ class Tick:
     foot_w: np.ndarray      # (4, 3) measured foot positions, world
     motion: MotionSnap      # frozen view of the motion command (velocity, yaw, heading rotation)
 
+@dataclass
+class CoreConfig:
+    mpc: MPC
+    leg_controller: LegController
+    solve_period_s: float = 0.03
+    ramp_s: float = 1.0
+    push_s: float = 0.3                  # STAND -> WALK ramp duration
+    walk_accel_mps2: float = 0.5           # CoM reference acceleration limit while walking
+    vel_limit_mps: float = 0.3           # clamp on the commanded speed
+    walk_gait: str = "walk"
+    period_range_s: Tuple[float, float] = (0.8, 5.0)   # gait period limits (fast, slow)
+    ref_max_lag_m: float = 0.04          # WALK: the CoM reference may lead the measured CoM by at most this
+    contact_detector: Optional[FootContactDetector] = None   # if given, call core.sense(data) every tick
+
 
 class Core:
-    def __init__(
-        self,
-        mpc: MPC,
-        leg_controller: LegController,
-        solve_period_s: float = 0.03,
-        ramp_s: float = 1.0,
-        push_s: float = 0.3,                  # STAND -> WALK ramp duration
-        walk_acc_mps2: float = 0.5,           # CoM reference acceleration limit while walking
-        vel_limit_mps: float = 0.3,           # clamp on the commanded speed
-        walk_gait: str = "walk",
-        period_range_s: Tuple[float, float] = (0.8, 5.0),   # gait period limits (fast, slow)
-        ref_max_lag_m: float = 0.04,          # WALK: the CoM reference may lead the measured CoM by at most this
-        contact_detector: Optional[FootContactDetector] = None,   # if given, call core.sense(data) every tick
-    ):
-        self.mpc = mpc
-        self.lc = leg_controller
-        self.mpc_runner = MPCRunner(mpc, solve_period_s)
-        self.ramp_s = ramp_s
+    def __init__(self, cfg: CoreConfig):
+        self.cfg = cfg
+        self.mpc = cfg.mpc
+        self.lc = cfg.leg_controller
+        self.mpc_runner = MPCRunner(cfg.mpc, cfg.solve_period_s)
+        self.ramp_s = cfg.ramp_s
         self.t_engaged = 0.0
         self._engaged = False
 
         # commands
         self.cmd = self.lc.cmd                 # LegCommand: written here, read by the LegController (shared object)
         self.body_cmd = BodyCommand()
-        self.motion_cmd = MotionCommand(vel_limit_mps)
-        self.push_s = float(push_s)
+        self.motion_cmd = MotionCommand(cfg.vel_limit_mps)
+        self.push_s = float(cfg.push_s)
 
         # gait + trajectory
         self.swing = SwingPlanner()
         self.scheduler = ContactScheduler()
-        self.gait = GaitPolicy(self.scheduler, self.swing, walk_gait, period_range_s)
+        self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s)
         self.com = CoMReference(
-            StancePlanner(omega=5.0 / push_s, a_max=2.0, v_max=vel_limit_mps),
-            walk_accel_mps2=walk_acc_mps2,
-            max_lag_m=ref_max_lag_m,
+            StancePlanner(omega=5.0 / cfg.push_s, a_max=2.0, v_max=cfg.vel_limit_mps),
+            walk_accel_mps2=cfg.walk_accel_mps2,
+            max_lag_m=cfg.ref_max_lag_m,
         )
-        self.touchdown = TouchdownMonitor(detector=contact_detector)
+        self.touchdown = TouchdownMonitor(detector=cfg.contact_detector)
         self.feet = SwingCoordinator(
             scheduler=self.scheduler, swing=self.swing, touchdown=self.touchdown, lc=self.lc,
-            walk_gait=walk_gait, mpc_dt=mpc.cfg.dt,
+            walk_gait=cfg.walk_gait, mpc_dt=cfg.mpc.cfg.dt,
         )
 
-        self.lc.mass_kg = mpc.cfg.mass
+        self.lc.mass_kg = cfg.mpc.cfg.mass
 
         # state/mode stuff
         self.estimator = StateEstimator(EstimatorConfig(
