@@ -1,8 +1,20 @@
-from typing import List, Optional, Tuple
+"""Pure builders that turn the current plan into one MPCProblem.
+
+Nothing here keeps state or touches the solver. Solve cadence lives in MPCRunner and swing
+planning lives in the planners; this module only assembles arrays from what they produced.
+"""
+from typing import Callable, List, Optional, Sequence, Tuple
+
 import numpy as np
 
-from .mpc import State, NX, IDX_THETA, IDX_POS, IDX_VEL, IDX_G, NUM_LEGS
 from .command import BodyCommand
+from .mpc import MPCProblem, State, NX, IDX_THETA, IDX_POS, IDX_VEL, IDX_G, NUM_LEGS
+
+__all__ = ["landing_steps", "reference", "foot_rel_pos", "build_problem"]
+
+# t_ahead [s] -> (CoM xy position, CoM xy velocity) in the world frame
+ComAt = Callable[[float], Tuple[np.ndarray, np.ndarray]]
+
 
 def landing_steps(contact: List[List[bool]]) -> List[Optional[int]]:
     """Per leg: the first horizon step at which the leg is in stance again after having been in
@@ -18,7 +30,13 @@ def landing_steps(contact: List[List[bool]]) -> List[Optional[int]]:
                 landing[i] = k
     return landing
 
-def reference(n: int, dt: float, s0: State, body: BodyCommand, yaw_des: float, com_at) -> List[np.ndarray]:
+
+def reference(n: int, dt: float, s0: State, body: BodyCommand, yaw_des: float, com_at: ComAt) -> List[np.ndarray]:
+    """Desired state for each horizon step.
+
+    Indexing: horizon step 0 is the measured state s0, so out[k] is the desired state at horizon
+    step k + 1, i.e. at t = (k + 1) * dt. foot_rel_pos relies on this (it reads out[k - 1] for step k).
+    """
     out = []
     for k in range(n):
         x = np.zeros(NX)
@@ -30,7 +48,17 @@ def reference(n: int, dt: float, s0: State, body: BodyCommand, yaw_des: float, c
         out.append(x)
     return out
 
-def foot_rel_pos(n: int, s0_pos: np.ndarray, foot_w: np.ndarray, x_ref: List[np.ndarray], contact: List[List[bool]], landing: List[Optional[int]], planned: List[bool], targets: List[np.ndarray]) -> List[np.ndarray]:
+
+def foot_rel_pos(
+    n: int,
+    s0_pos: np.ndarray,
+    foot_w: np.ndarray,
+    x_ref: List[np.ndarray],
+    contact: List[List[bool]],
+    landing: List[Optional[int]],
+    planned: Sequence[bool],
+    targets: Sequence[np.ndarray],
+) -> List[np.ndarray]:
     """Stance feet: measured world position (true lever arms). A planned foot that is (or will
     be) in the air at some earlier horizon step and is in stance again at step k lands at its
     planned swing target. This also covers the push phase, when the foot is still down."""
@@ -43,3 +71,23 @@ def foot_rel_pos(n: int, s0_pos: np.ndarray, foot_w: np.ndarray, x_ref: List[np.
                 rel[i] = targets[i] - com
         out.append(rel)
     return out
+
+
+def build_problem(
+    n: int,
+    dt: float,
+    s0: State,
+    foot_w: np.ndarray,
+    body: BodyCommand,
+    yaw_des: float,
+    com_at: ComAt,
+    contact: List[List[bool]],
+    landing: List[Optional[int]],
+    planned: Sequence[bool],
+    targets: Sequence[np.ndarray],
+) -> MPCProblem:
+    """Assemble one MPCProblem. Call this AFTER the swing targets for this solve have been
+    announced, since `planned` and `targets` are read here."""
+    x_ref = reference(n, dt, s0, body, yaw_des, com_at)
+    feet = foot_rel_pos(n, s0.pos, foot_w, x_ref, contact, landing, planned, targets)
+    return MPCProblem(x0=s0, x_ref=x_ref, foot_rel_pos=feet, contact=contact)

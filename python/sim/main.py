@@ -103,7 +103,7 @@ def sim():
                     mode=core.mode,
                     state=core.state,
                     z_des=core.body.z_ref,
-                    f_world=core._f_world,
+                    f_world=core.mpc_runner._f_world,
                 )
 
                 # Engage MPC once the robot has settled.
@@ -141,12 +141,12 @@ def sim():
                         print(f"t={data.time:.2f} FAULT: a foot never found the ground")
                         fault_reported = True
 
-                    logger(core, data.time)
+                    # logger(core, data.time)
 
                 lc.update(dt, core.estimator.state)
 
                 mujoco.mj_step(model, data)
-                util.draw_arrow(viewer, model, data, core)
+                util.draw_arrow(viewer, model, data, core.mpc_runner._f_world, core.mpc.cfg.mass)
                 viewer.sync()
 
                 sleep = dt - (time.time() - step_start)

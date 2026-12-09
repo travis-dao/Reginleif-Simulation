@@ -5,8 +5,9 @@ from enum import IntEnum
 import numpy as np
 
 from .leg_controller import LegController
-from .mpc import MPC, MPCProblem, MPCResult, State, NX, NUM_LEGS, IDX_THETA, IDX_POS, IDX_OMEGA, IDX_VEL, IDX_G
-from .mpc_problem import *
+from .mpc import MPC, MPCResult, State, NUM_LEGS
+from .mpc_problem import build_problem, landing_steps
+from .mpc_runner import MPCRunner
 from .state_estimator import StateEstimator, EstimatorConfig, ImuData
 from .contact_scheduler import ContactScheduler
 from .planners import SwingPlanner, StancePlanner
@@ -51,11 +52,9 @@ class Core:
         self.mpc = mpc
         self.lc = leg_controller
         self.cmd = self.lc.cmd                 # LegCommand: written here, read by the LegController (shared object)
-        self.solve_period_s = solve_period_s
+        self.mpc_runner = MPCRunner(mpc, solve_period_s)
         self.ramp_s = ramp_s
         self._t_engaged = 0.0
-        self._t_since = 0.0                    # time since the last MPC solve
-        self._force_solve = True               # solve on the very first tick
         self._engaged = False
 
         self.body = BodyCommand()
@@ -71,8 +70,6 @@ class Core:
         )
         self.touchdown = TouchdownMonitor(detector=contact_detector)
 
-        self.last_result: Optional[MPCResult] = None
-        self._f_world = np.zeros((NUM_LEGS, 3))
         self.lc.mass_kg = mpc.cfg.mass
 
         self.estimator = StateEstimator(EstimatorConfig(
@@ -148,8 +145,7 @@ class Core:
         self.yaw_des = self.state.yaw
         self.com.engage(self.state.pos[:2])
         self._t_engaged = 0.0
-        self._t_since = 0.0
-        self._force_solve = True
+        self.mpc_runner.reset()
         self._engaged = True
 
     def estimate(self, dt_s: float, imu: ImuData) -> State:
@@ -164,12 +160,17 @@ class Core:
         return rot_from_rpy(np.array([0.0, 0.0, self._heading_yaw()]))[:2, :2]
 
     # ------------------------------------------------------------------ tick
-    def update(self, dt_s: float) -> Optional[MPCResult]:
+    def _begin_tick(self, dt_s: float) -> Tick:
         if not self._engaged:
             raise RuntimeError("Core.update() called before reset()/engage()")
-        self._t_since += dt_s
         self._t_engaged += dt_s
-        tick = Tick(dt_s, self.state, foot_pos_world(self.state, self.lc.foot_pos_body_m()))
+        self.mpc_runner.advance(dt_s)
+        s0 = self.state
+        self.yaw_des = s0.yaw + wrap(self.yaw_des - s0.yaw)    # same 2*pi branch as the measured yaw
+        return Tick(dt_s, s0, foot_pos_world(s0, self.lc.foot_pos_body_m()))
+
+    def update(self, dt_s: float) -> Optional[MPCResult]:
+        tick = self._begin_tick(dt_s)
 
         self._update_mode(tick)                       # NB: reads last tick's scheduler state (_holding)
         self._update_foot_placement_cmd()
@@ -177,7 +178,7 @@ class Core:
         self.scheduler.update(tick.dt, landing_ok=landing_ok)
         swing_p, swing_v = self._update_swing(tick)
         self.body.update(tick.dt)
-        res = self._solve(tick)
+        res = self._step_solve(tick)
         self._publish(swing_p, swing_v)             # the only place cmd is written
         return res
 
@@ -191,32 +192,25 @@ class Core:
         cmd.com_shift_w = self.com.push_shift
         cmd.walk_ref = ((self.com.ref_xy.copy(), self.com.v_ref.copy(), self._anchor_w.copy())
                         if self.mode == Mode.WALK else None)
-        cmd.f_world = self._f_world.copy()
+        cmd.f_world = self.mpc_runner.f_world.copy()
         cmd.force_ramp = self._force_ramp()
     
     def _force_ramp(self) -> float:
         return min(1.0, self._t_engaged / self.ramp_s) if self.ramp_s > 0 else 1.0
 
-    def _solve(self, tick: Tick) -> Optional[MPCResult]:
-        sch = self.scheduler
-        contact_changed = bool(sch.liftoff.any() or sch.touchdown.any())
-        if not (self._force_solve or contact_changed or self._t_since >= self.solve_period_s):
-            return self.last_result
-        self._t_since, self._force_solve = 0.0, False
+    def _step_solve(self, tick: Tick) -> Optional[MPCResult]:
+        contact_changed = bool(self.scheduler.liftoff.any() or self.scheduler.touchdown.any())
+        if not self.mpc_runner.due(contact_changed):
+            return self.mpc_runner.last_result
 
-        self.yaw_des = tick.s0.yaw + wrap(self.yaw_des - tick.s0.yaw)
-
-        x_ref = reference(self.mpc.N, tick.dt, tick.s0, self.body, self.yaw_des, self._com_at)
         contact = self._contact_horizon()
         landing = landing_steps(contact)
-        self._announce_targets(tick, landing)
-        feet = foot_rel_pos(self.mpc.N, tick.s0.pos, tick.foot_w, x_ref, contact, landing, self._planned, self.swing.target)
-
-        res = self.mpc.solve(MPCProblem(x0=tick.s0, x_ref=x_ref, foot_rel_pos=feet, contact=contact))
-        self.last_result = res
-        if res.success:                             # on failure keep the last good forces
-            self._f_world = res.u0.foot_ground_force.copy()
-        return res
+        self._announce_targets(tick, landing)       # side effects: sets self._planned and the swing targets
+        problem = build_problem(                    # ...which build_problem reads, so it must come after
+            self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body, self.yaw_des, self._com_at,
+            contact, landing, self._planned, self.swing.target,
+        )
+        return self.mpc_runner.solve(problem)
 
     # ------------------------------------------------------------------ mode machine
     def _v_goal_w(self) -> np.ndarray:

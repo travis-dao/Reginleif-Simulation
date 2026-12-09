@@ -3,7 +3,7 @@ import mujoco.viewer
 import numpy as np
 
 
-def draw_arrow(viewer: mujoco.viewer.Handle, model: mujoco.MjModel, data: mujoco.MjData, core) -> None:
+def draw_arrow(viewer: mujoco.viewer.Handle, model: mujoco.MjModel, data: mujoco.MjData, f_world: np.ndarray, mass: float) -> None:
     """Draw XYZ force-component arrows at each foot."""
     scene = viewer.user_scn
     scene.ngeom = 0
@@ -18,8 +18,8 @@ def draw_arrow(viewer: mujoco.viewer.Handle, model: mujoco.MjModel, data: mujoco
     ]
 
     # Sum the force components across all four feet.
-    net_force = core._f_world.sum(axis=0)
-    net_force[2] -= round(core.mpc.cfg.mass * 9.81, 1)
+    net_force = f_world.sum(axis=0)
+    net_force[2] -= round(mass * 9.81, 1)
     # print("Net force [Fx, Fy, Fz]:", net_force)
 
     # Draw net-force component arrows at the body origin.
@@ -56,13 +56,13 @@ def draw_arrow(viewer: mujoco.viewer.Handle, model: mujoco.MjModel, data: mujoco
         for j in range(3):
             # Only the j-th component is nonzero.
             component = np.zeros(3)
-            component[j] = core._f_world[i, j]
+            component[j] = f_world[i, j]
 
             # Signed component determines arrow direction.
             endpoint = origin + FORCE_SCALE * component
 
             # Skip near-zero components.
-            if abs(core._f_world[i, j]) < 1e-6:
+            if abs(f_world[i, j]) < 1e-6:
                 continue
 
             geom = scene.geoms[scene.ngeom]

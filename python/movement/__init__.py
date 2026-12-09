@@ -1,8 +1,8 @@
 from .core import Core, Mode
-from .contact_scheduler import *
+from .contact_scheduler import ContactScheduler, GAITS
 from .mpc import State, Input, MPCProblem, MPCResult, MPCConfig, MPC
 from .mpc import IDX_THETA, IDX_POS, IDX_OMEGA, IDX_VEL, IDX_G
-from .mpc_problem import landing_steps, reference, foot_rel_pos
+from .mpc_problem import *
 from .state_estimator import StateEstimator, EstimatorConfig
 from .planners import SwingConfig, SwingPlanner, StancePlanner
 from .leg_controller import LegController
