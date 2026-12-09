@@ -15,18 +15,12 @@ from .com_reference import CoMReference
 from .touchdown import TouchdownMonitor
 from .swing_coordinator import SwingCoordinator, FootContext
 from .command import BodyCommand
+from .modes import Mode, ModeState, MODES
 
 from .util.frame import rot_from_rpy, foot_pos_world
 from .util.math import wrap
 from .util.const import EPSILON
 from .sensors.contact import FootContactDetector
-
-
-class Mode(IntEnum):
-    STAND = 0
-    PUSH = 1
-    WALK = 2
-    TAIL = 3
 
 @dataclass(frozen=True)
 class Tick:
@@ -55,7 +49,7 @@ class Core:
         self.cmd = self.lc.cmd                 # LegCommand: written here, read by the LegController (shared object)
         self.mpc_runner = MPCRunner(mpc, solve_period_s)
         self.ramp_s = ramp_s
-        self._t_engaged = 0.0
+        self.t_engaged = 0.0
         self._engaged = False
 
         self.body = BodyCommand()
@@ -78,13 +72,15 @@ class Core:
             stance_fn=self.lc.stance_flags
         ))
         self.state: State = self.estimator.state
-        self.mode = Mode.STAND
+        self._modes = MODES    # all modes = stand, push, walk
+        self.mode = Mode.STAND # current mode
+        self._state: ModeState = self._modes[self.mode] # mode -> state
 
         # walking
         self.vel_cmd = np.zeros(2)                   # commanded velocity, heading frame [m/s]
         self.vel_limit = float(vel_limit_mps)
-        self._push_s = float(push_s)
-        self._walk_gait = walk_gait
+        self.push_s = float(push_s)
+        self.walk_gait = walk_gait
         self._period_range = (float(period_range_s[0]), float(period_range_s[1]))
 
         self.feet = SwingCoordinator(
@@ -93,7 +89,7 @@ class Core:
         )
 
     @property
-    def swing_err(self) -> np.ndarray:             # log: |swing ref - foot| per leg, kept for existing callers
+    def swing_err(self) -> np.ndarray:             # log: |swing ref - foot| per leg
         return self.feet.swing_err
 
     # ------------------------------------------------------------------ sensing
@@ -126,7 +122,7 @@ class Core:
         return not self.touchdown.fault and float(np.linalg.norm(self.vel_cmd)) > EPSILON
 
     @property
-    def _holding(self) -> bool:
+    def holding(self) -> bool:
         """The scheduler is parked this tick (some leg awaits contact)"""
         return bool(self.scheduler.awaiting.any())
 
@@ -147,7 +143,7 @@ class Core:
     def engage(self) -> None:
         self.yaw_des = self.state.yaw
         self.com.engage(self.state.pos[:2])
-        self._t_engaged = 0.0
+        self.t_engaged = 0.0
         self.mpc_runner.reset()
         self._engaged = True
 
@@ -166,7 +162,7 @@ class Core:
     def _begin_tick(self, dt_s: float) -> Tick:
         if not self._engaged:
             raise RuntimeError("Core.update() called before reset()/engage()")
-        self._t_engaged += dt_s
+        self.t_engaged += dt_s
         self.mpc_runner.advance(dt_s)
         s0 = self.state
         self.yaw_des = s0.yaw + wrap(self.yaw_des - s0.yaw)    # same 2*pi branch as the measured yaw
@@ -193,12 +189,12 @@ class Core:
         cmd.roll_des, cmd.pitch_des = self.body.roll_ref, self.body.pitch_ref
         cmd.swing_p_w, cmd.swing_v_w = swing_p_w, swing_v_w
         cmd.com_shift_w = self.com.push_shift
-        cmd.walk_ref = (self.com.ref_xy.copy(), self.com.v_ref.copy(), self.feet.anchor_w.copy()) if self.mode == Mode.WALK else None
+        cmd.walk_ref = self._state.walk_ref(self)
         cmd.f_world = self.mpc_runner.f_world.copy()
         cmd.force_ramp = self._force_ramp()
     
     def _force_ramp(self) -> float:
-        return min(1.0, self._t_engaged / self.ramp_s) if self.ramp_s > 0 else 1.0
+        return min(1.0, self.t_engaged / self.ramp_s) if self.ramp_s > 0 else 1.0
 
     def _step_solve(self, tick: Tick) -> Optional[MPCResult]:
         contact_changed = bool(self.scheduler.liftoff.any() or self.scheduler.touchdown.any())
@@ -209,69 +205,60 @@ class Core:
         landing = landing_steps(contact)
         plan = self.feet.announce_targets(tick, self._foot_ctx(tick), landing)
         problem = build_problem(
-            self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body, self.yaw_des, self._com_at,
+            self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body, self.yaw_des, self.com_at,
             contact, landing, plan.planned, plan.target,
         )
         return self.mpc_runner.solve(problem)
 
     # ------------------------------------------------------------------ mode machine
-    def _v_goal_w(self) -> np.ndarray:
+    def v_goal_w(self) -> np.ndarray:
         """Commanded velocity in the world frame (zero when stopped)"""
         if not self.moving:
             return np.zeros(2)
         return self._heading_rot2() @ self.vel_cmd
 
     def _update_mode(self, tick: Tick) -> None:
-        v_goal = self._v_goal_w()
-
-        if self.mode == Mode.STAND:
-            scheduler = self.scheduler
-            ready = self._t_engaged >= self.ramp_s and scheduler.is_standing and not scheduler.is_stopping and scheduler.stance.all()
-            if self.moving and ready:
-                self._begin_push(v_goal)
-        
-        elif self.mode == Mode.PUSH:
-            self.com.update_push(tick.dt, v_goal)
-            if self.scheduler.start_in_s <= tick.dt:
-                self._end_push(tick)
-        
-        elif self.mode == Mode.WALK:
-            self.com.step_walk(tick.dt, v_goal, self._holding, tick.s0.pos[:2])
-            self._update_gait_command()
-            self._maybe_return_to_stand()
+        next = self._state.update(self, tick)
+        if next is not None and next != self.mode: # new mode -> exit current and enter next
+            self._state.exit(self, tick)
+            self.mode = next
+            self._state = self._modes[next]
+            self._state.enter(self, tick)
 
     def _update_foot_placement_cmd(self) -> None:
-        """Foot placement follows the command while a walk is on (or about to start)"""
-        walking = self.mode in (Mode.PUSH, Mode.WALK)
-        self.swing.vel_cmd = self._v_goal_w() if walking else np.zeros(2)
+        # swing vel = track target vel if move state tracks cmd, else (0, 0)
+        self.swing.vel_cmd = self.v_goal_w() if self._state.tracks_command else np.zeros(2)
+
+    def _predict_com(self, tick, t_ahead):
+        return self._state.predict_com(self, tick, t_ahead)
         
-    def _update_gait_command(self) -> None:
+    def update_gait_command(self) -> None:
         """Gait speed follows the command (latched at phase wrap); a zero command stops the gait"""
         scheduler = self.scheduler
         if self.moving:
-            scheduler.set_period(self._gait_period())
+            scheduler.set_period(self.gait_period())
         if self.moving and scheduler.is_stopping:          # new command while stopping: keep walking
-            scheduler.set_gait(self._walk_gait)
+            scheduler.set_gait(self.walk_gait)
         elif not self.moving and not scheduler.is_stopping and scheduler.is_walking:
             scheduler.set_gait("stand")                    # swings finish, then the scheduler -> stand
 
-    def _gait_period(self, latched: bool = False) -> float:
+    def gait_period(self, latched: bool = False) -> float:
         """Walk-gait period for the commanded speed.
         latched=True: the period actually in effect (the scheduler only adopts a new one at phase wrap),
         which is what the MPC preview and announced swings must assume"""
         sch = self.scheduler
-        if latched and sch.gait.name == self._walk_gait:
+        if latched and sch.gait.name == self.walk_gait:
             return sch.period_s
-        g = sch.gaits[self._walk_gait]
-        speed = float(np.linalg.norm(self._v_goal_w()))
+        g = sch.gaits[self.walk_gait]
+        speed = float(np.linalg.norm(self.v_goal_w()))
         if speed < EPSILON:
             return g.period_s
         return float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self._period_range))
 
     def _begin_push(self, v_w):
         self.com.begin_push(v_w)
-        self.scheduler.set_period(self._gait_period())
-        self.scheduler.set_gait(self._walk_gait, delay_s=self._push_s)
+        self.scheduler.set_period(self.gait_period())
+        self.scheduler.set_gait(self.walk_gait, delay_s=self.push_s)
         self.feet.clear_planned()
         self.mode = Mode.PUSH
 
@@ -286,24 +273,18 @@ class Core:
             self.mode = Mode.STAND
 
     # ------------------------------------------------------------------ CoM reference
-    def _com_at(self, t_ahead: float):
-        return self.com.at(t_ahead, self._v_goal_w(), self._holding, self.scheduler.start_in_s)
+    def com_at(self, t_ahead: float):
+        return self.com.at(t_ahead, self.v_goal_w(), self.holding, self.scheduler.start_in_s)
 
     # ------------------------------------------------------------------ contacts / feet
     def _contact_horizon(self) -> List[List[bool]]:
         return self.scheduler.contact_horizon(self.mpc.N, self.mpc.cfg.dt)
-
-    def _predict_com(self, tick: Tick, t_ahead: float) -> np.ndarray:
-        """Predicted CoM xy at t_ahead: the reference while a walk is on, else constant-velocity"""
-        if self.mode in (Mode.PUSH, Mode.WALK):
-            return self._com_at(t_ahead)[0]
-        return tick.s0.pos[:2] + tick.s0.linear_vel[:2] * t_ahead # pos + vel * dt
 
     def _foot_ctx(self, tick: Tick) -> FootContext:
         """Snapshot of what the SwingCoordinator needs; build it right before each call so it sees
         the post-mode-update, post-scheduler state"""
         return FootContext(
             heading_rot2=self._heading_rot2(),
-            period_latched=self._gait_period(latched=True),
+            period_latched=self.gait_period(latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
         )

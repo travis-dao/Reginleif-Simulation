@@ -1,0 +1,85 @@
+from enum import IntEnum
+from typing import Optional, Tuple, TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from .core import Core, Tick
+
+
+class Mode(IntEnum):
+    STAND = 0
+    PUSH = 1
+    WALK = 2
+
+
+class ModeState:
+    """One movement mode. update() returns the next Mode to switch to, or None to stay."""
+    mode: Mode
+    tracks_command = False      # foot placement follows the velocity command
+
+    def enter(self, core: "Core", tick: "Tick") -> None: ...
+    def exit(self, core: "Core", tick: "Tick") -> None: ...
+    def update(self, core: "Core", tick: "Tick") -> Optional[Mode]: return None
+
+    def predict_com(self, core: "Core", tick: "Tick", t_ahead: float) -> np.ndarray:
+        return tick.s0.pos[:2] + tick.s0.linear_vel[:2] * t_ahead     # constant velocity
+
+    def walk_ref(self, core: "Core") -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        return None
+
+
+class StandMode(ModeState):
+    mode = Mode.STAND
+
+    def update(self, core, tick):
+        sch = core.scheduler
+        ready = core.t_engaged >= core.ramp_s and sch.is_standing and not sch.is_stopping and sch.stance.all()
+        return Mode.PUSH if (core.moving and ready) else None
+
+
+class PushMode(ModeState):
+    mode = Mode.PUSH
+    tracks_command = True
+
+    def enter(self, core, tick):
+        core.com.begin_push(core.v_goal_w())
+        core.scheduler.set_period(core.gait_period())
+        core.scheduler.set_gait(core.walk_gait, delay_s=core.push_s)
+        core.feet.clear_planned()
+
+    def update(self, core, tick):
+        core.com.update_push(tick.dt, core.v_goal_w())
+        return Mode.WALK if core.scheduler.start_in_s <= tick.dt else None
+
+    def exit(self, core, tick):
+        core.com.end_push()
+
+    def predict_com(self, core, tick, t_ahead):
+        return core.com_at(t_ahead)[0]
+
+
+class WalkMode(ModeState):
+    mode = Mode.WALK
+    tracks_command = True
+
+    def enter(self, core, tick):
+        core.feet.set_anchor(tick.foot_w)
+
+    def update(self, core, tick):
+        core.com.step_walk(tick.dt, core.v_goal_w(), core.holding, tick.s0.pos[:2])
+        core.update_gait_command()
+        sch = core.scheduler
+        return Mode.STAND if (sch.is_standing and sch.stance.all()) else None
+
+    def exit(self, core, tick):
+        core.com.stop()
+
+    def predict_com(self, core, tick, t_ahead):
+        return core.com_at(t_ahead)[0]
+
+    def walk_ref(self, core):
+        return (core.com.ref_xy.copy(), core.com.v_ref.copy(), core.feet.anchor_w.copy())
+
+
+MODES = {m.mode: m for m in (StandMode(), PushMode(), WalkMode())}
