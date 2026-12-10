@@ -66,7 +66,7 @@ class WalkMode(ModeState):
         core.feet.set_anchor(tick.foot_w)
 
     def update(self, core, tick):
-        core.com.step_walk(tick.dt, tick.motion.v_world, core.holding, tick.s0.pos[:2])
+        core.com.step_walk(tick.dt, tick.motion.v_world, core.holding, tick.s0.pos[:2] - core._lean_p)
         core.gait.update(tick.motion.moving, tick.motion.speed)
         sch = core.scheduler
         return Mode.STAND if (sch.is_standing and sch.stance.all()) else None

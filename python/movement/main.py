@@ -24,7 +24,7 @@ START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + SPHERE_R + 0.002   # hi
 
 # walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
 # x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
-WALK_VEL = (0.1, 0.0)
+WALK_VEL = (0.07, 0.0)
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 6.0
 
@@ -48,7 +48,7 @@ def build():
 
     mpc = MPC(MPCConfig(
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
-        f_min=0.0, f_max=float(G * mass / 4 * 2.35),
+        f_min=0.0, f_max=float(G * mass / 4 * 2.25),
         # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
         # (overwritten by Q_HOLD in Core.__init__)
         Q_diag=np.array([20, 40, 50,
@@ -159,7 +159,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 10)
+                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
     finally:
         state_visualizer.close()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

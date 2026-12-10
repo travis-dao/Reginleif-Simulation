@@ -93,6 +93,11 @@ class Core:
         self.mode = Mode.STAND                          # current mode
         self._state: ModeState = self._modes[self.mode] # mode -> move_ state
 
+        self.lean_m = 0.015           # forward CoM offset while walking [m]
+        self.lean_rate_mps = 0.05     # how fast the lean ramps in/out [m/s]
+        self._lean = 0.0              # current lean, heading-x [m]
+        self._lean_p = np.zeros(2)    # current lean, world xy (set each tick)
+
     @property
     def swing_err(self) -> np.ndarray:             # log: |swing ref - foot| per leg
         return self.feet.swing_err
@@ -161,6 +166,8 @@ class Core:
         tick = self._begin_tick(dt_s) # frozen state for this dt
 
         self._update_mode(tick)
+        self._update_lean(tick.dt)
+        self._lean_p = self.lean_xy(tick)
         self._update_foot_placement_cmd(tick)
 
         landing_ok = self.touchdown.track(tick.dt)
@@ -181,7 +188,13 @@ class Core:
         cmd.roll_des, cmd.pitch_des = self.body_cmd.roll_ref, self.body_cmd.pitch_ref
         cmd.swing_p_w, cmd.swing_v_w = swing_p_w, swing_v_w
         cmd.com_shift_w = self.com.push_shift
-        cmd.walk_ref = self._state.walk_ref(self)
+
+        wr = self._state.walk_ref(self)
+        if wr is not None:
+            ref, vref, anchors = wr
+            wr = (ref + self._lean_p, vref, anchors)
+        cmd.walk_ref = wr
+
         cmd.f_world = self.mpc_runner.f_world.copy()
         cmd.force_ramp = self._force_ramp()
 
@@ -198,7 +211,7 @@ class Core:
         plan = self.feet.announce_targets(tick, self._foot_ctx(tick), landing)
         problem = build_problem(
             self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body_cmd, tick.motion.yaw,
-            lambda t: self.com_at(tick, t),
+            lambda t: self.com_mpc_at(tick, t),
             contact, landing, plan.planned, plan.target,
         )
         return self.mpc_runner.solve(problem)
@@ -226,6 +239,7 @@ class Core:
     def _contact_horizon(self) -> List[List[bool]]:
         return self.scheduler.contact_horizon(self.mpc.N, self.mpc.cfg.dt)
 
+    # ------------------------------------------------------------------ fore-aft lean
     def _foot_ctx(self, tick: Tick) -> FootContext:
         """Snapshot of what the SwingCoordinator needs; build it right before each call so it sees
         the post-mode-update, post-scheduler state"""
@@ -234,3 +248,17 @@ class Core:
             period_latched=self.gait.period(tick.motion.speed, latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
         )
+
+    def lean_xy(self, tick: Tick) -> np.ndarray:
+        return self._lean * tick.motion.rot2[:, 0]          # heading x axis in world
+
+    def _update_lean(self, dt: float) -> None:
+        walking = self.mode == Mode.WALK and not self.scheduler.is_stopping
+        target = self.lean_m if walking else 0.0
+        step = self.lean_rate_mps * dt
+        self._lean += float(np.clip(target - self._lean, -step, step))
+
+    def com_mpc_at(self, tick: Tick, t_ahead: float):
+        """MPC reference = walk reference + a constant lean. com_at / _predict_com stay lean-free."""
+        pos, vel = self.com_at(tick, t_ahead)
+        return pos + self.lean_xy(tick), vel
