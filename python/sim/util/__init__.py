@@ -5,4 +5,4 @@ from .hold_base import make_hold_base
 from .one_leg_cartesian_pd import OneLegCartesianPD
 from .init_joints import init_joints
 from .draw_arrow import draw_arrow
-from .highlight_leg import highlight_leg
+from .draw_support import draw_support

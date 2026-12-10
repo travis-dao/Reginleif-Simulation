@@ -3,13 +3,15 @@ from typing import Tuple
 import numpy as np
 
 from ..util.const import EPSILON
+from .contact_scheduler import ContactScheduler
+from ..trajectory.planners import SwingPlanner
 
 
 class GaitPolicy:
     """Commanded speed -> gait name and period. Core says how fast we want to go; this decides
     what the scheduler should do about it."""
 
-    def __init__(self, scheduler, swing, walk_gait: str, period_range_s: Tuple[float, float]):
+    def __init__(self, scheduler: ContactScheduler, swing: SwingPlanner, walk_gait: str, period_range_s: Tuple[float, float]):
         """scheduler=ContactScheduler(), swing=SwingPlanner()"""
         self.scheduler = scheduler
         self.swing = swing

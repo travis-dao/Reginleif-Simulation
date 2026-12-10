@@ -6,7 +6,7 @@ import numpy as np
 def draw_arrow(viewer: mujoco.viewer.Handle, model: mujoco.MjModel, data: mujoco.MjData, f_world: np.ndarray, mass: float) -> None:
     """Draw XYZ force-component arrows at each foot."""
     scene = viewer.user_scn
-    scene.ngeom = 0
+    # scene.ngeom = 0
 
     FORCE_SCALE = 0.02  # meters per Newton
     ARROW_RADIUS = 0.005

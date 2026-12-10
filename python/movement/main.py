@@ -15,7 +15,7 @@ sys.path.insert(0, str(PYTHON_DIR))
 from movement import *
 from sim import util, config
 from sim.util import Logger
-from input import StateVisualizer
+from input import StateVisualizer, InputController
 
 LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
 
@@ -24,7 +24,7 @@ START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + SPHERE_R + 0.002   # hi
 
 # walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
 # x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
-WALK_VEL = (0.2, 0.0)
+WALK_VEL = (0.1, 0.0)
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 6.0
 
@@ -48,11 +48,12 @@ def build():
 
     mpc = MPC(MPCConfig(
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
+        f_min=0.0, f_max=float(G * mass / 4 * 2.35),
         # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
         # (overwritten by Q_HOLD in Core.__init__)
-        Q_diag=np.array([10, 50, 20,
-                         0, 10, 50,
-                         1, 10, 1,
+        Q_diag=np.array([20, 40, 50,
+                         1, 1, 50,
+                         1, 1, 1,
                          50, 20, 5,
                          0]),
     ))
@@ -80,6 +81,7 @@ def sim():
     model, data, body_id, core, lc, imu = build()
 
     state_visualizer = StateVisualizer()
+    input_controller = InputController()
     logger = Logger()
 
     mpc_active = False
@@ -95,6 +97,8 @@ def sim():
             while viewer.is_running():
                 step_start = time.time()
                 dt = model.opt.timestep
+
+                input = input_controller.get_input()
 
                 imu.update(dt)
                 s = core.estimate(dt, imu.read())
@@ -141,17 +145,21 @@ def sim():
                         print(f"t={data.time:.2f} FAULT: a foot never found the ground")
                         fault_reported = True
 
-                    # logger(core, data.time)
+                    logger(core, data.time)
 
                 lc.update(dt, core.estimator.state)
 
                 mujoco.mj_step(model, data)
+
+                viewer.user_scn.ngeom = 0
                 util.draw_arrow(viewer, model, data, core.mpc_runner._f_world, core.mpc.cfg.mass)
+                util.draw_support(viewer, model, data, np.array(core.gait.scheduler.stance))
+
                 viewer.sync()
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep)
+                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 10)
     finally:
         state_visualizer.close()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

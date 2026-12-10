@@ -137,12 +137,12 @@ class MPCResult:
 @dataclass
 class MPCConfig:
     horizon: int = 20
-    dt: float = 0.03
+    dt: float = 0.04
     mass: float = 12.0
     I_body: np.ndarray = field(default_factory=lambda: np.eye(3))
     mu: float = 0.4
-    f_min: float = 3.0
-    f_max: float = 90.0
+    f_min: float = 0.0
+    f_max: float = 30.0
     # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
     Q_diag: np.ndarray = field(default_factory=lambda: np.ones(NX))
     R_weight: float = 1e-6

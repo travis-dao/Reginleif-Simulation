@@ -3,41 +3,84 @@ import numpy as np
 
 
 class Logger:
-    """Logs, per leg, the MPC ground-reaction force and the measured foot position relative
-    to that leg's hip.
+    """Log MPC diagnostics and measured foot positions.
 
-    forces    (T, 4, 3)  MPC foot ground-reaction force, world frame [N]
-    foot_hip  (T, 4, 3)  measured foot position in the leg (hip) frame [m]; its axes are
-                         parallel to the body axes
+    forces      (T, 4, 3)  MPC ground-reaction forces, world frame [N]
+    foot_hip    (T, 4, 3)  measured foot positions in each leg frame [m]
+    pos_z       (T,)       measured body height [m]
+    z_ref       (T,)       commanded body height [m]
+    vz          (T,)       measured vertical velocity [m/s]
+    roll/pitch  (T,)       body attitude [rad]
+    success     (T,)       whether the corresponding MPC solve succeeded
+    fz_sum      (T,)       sum of the four commanded vertical ground forces [N]
+    mg          (T,)       robot weight [N]
 
-    Call it every sim tick, right after core.update(): log(core, data.time).
-    A row is recorded only when core.last_result is a new, successful solve.
+    Call every sim tick, right after core.update(): log(core, data.time).
+    A sample is recorded once per new MPC result, including failed solves.
     Leg order: FL, FR, BR, BL.
     """
     LEGS = ("FL", "FR", "BR", "BL")
+    G = 9.81
 
-    def __init__(self):
+    def __init__(self, mass_kg: float = 5.6733):
+        self.mass_kg = float(mass_kg)
         self.t = []
-        self.forces = []     # each (4, 3)
-        self.foot_hip = []   # each (4, 3)
+        self.forces = []
+        self.foot_hip = []
+        self.pos_z = []
+        self.z_ref = []
+        self.vz = []
+        self.roll = []
+        self.pitch = []
+        self.success = []
+        self.fz_sum = []
+        self.mg = []
         self._last = None
 
     def __call__(self, core, t: float) -> None:
-        res = core.last_result
-        if res is None or res is self._last or not res.success:
+        res = core.mpc_runner.last_result
+        if res is None or res is self._last:
             return
         self._last = res
 
-        # _foot_lf[i] is the FK foot position in the leg frame, in mm (Vec3)
-        foot = np.array([[p.x, p.y, p.z] for p in core.lc._foot_lf], dtype=float) * 1e-3
+        success = bool(res.success)
+        if success:
+            forces = np.asarray(res.u0.foot_ground_force, dtype=float).reshape(4, 3)
+            # _foot_lf contains FK foot positions in mm (Vec3).
+            foot = np.array([[p.x, p.y, p.z] for p in core.lc._foot_lf], dtype=float) * 1e-3
+            fz_sum = float(np.sum(forces[:, 2]))
+        else:
+            # A failed solve may not provide a valid control input.
+            forces = np.full((4, 3), np.nan)
+            foot = np.full((4, 3), np.nan)
+            fz_sum = np.nan
 
-        self.t.append(t)
-        self.forces.append(np.array(res.u0.foot_ground_force, dtype=float).reshape(4, 3))
+        weight = self.mass_kg * self.G
+        self.t.append(float(t))
+        self.forces.append(forces)
         self.foot_hip.append(foot)
+        self.pos_z.append(float(core.state.pos[2]))
+        self.z_ref.append(float(core.cmd.z_des_m))
+        self.vz.append(float(core.state.linear_vel[2]))
+        self.roll.append(float(core.state.roll))
+        self.pitch.append(float(core.state.pitch))
+        self.success.append(success)
+        self.fz_sum.append(fz_sum)
+        self.mg.append(weight)
 
     def save(self, path: str = "log.npz") -> None:
-        np.savez(path,
-                 t=np.array(self.t),                  # (T,)
-                 forces=np.array(self.forces),        # (T, 4, 3) N, world frame
-                 foot_hip=np.array(self.foot_hip))    # (T, 4, 3) m, hip/leg frame
+        np.savez(
+            path,
+            t=np.asarray(self.t),
+            forces=np.asarray(self.forces),
+            foot_hip=np.asarray(self.foot_hip),
+            pos_z=np.asarray(self.pos_z),
+            z_ref=np.asarray(self.z_ref),
+            vz=np.asarray(self.vz),
+            roll=np.asarray(self.roll),
+            pitch=np.asarray(self.pitch),
+            success=np.asarray(self.success, dtype=bool),
+            fz_sum=np.asarray(self.fz_sum),
+            mg=np.asarray(self.mg),
+        )
         print(f"saved {len(self.t)} samples to {path}")

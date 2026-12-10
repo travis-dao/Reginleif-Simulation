@@ -106,8 +106,7 @@ class LegController:
         p = vec3_to_np(leg_to_body_frame(i, self._foot_lf[i]), MM_TO_M) - self.c_body_m
         v = J @ qd
 
-        F = self._stance_force(i, p, v, R_bw) if self.cmd.stance[i] \
-            else self._swing_force(i, p, v, R_bw)
+        F = self._stance_force(i, p, v, R_bw) if self.cmd.stance[i] else self._swing_force(i, p, v, R_bw)
 
         tau = J.T @ F - self.kd_joint * qd
         if self.gravity_comp:
