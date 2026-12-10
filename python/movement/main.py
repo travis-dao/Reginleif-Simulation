@@ -28,8 +28,8 @@ WALK_VEL = (0.07, 0.0)
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 6.0
 
-PUSH_S = 0.25          # STAND -> WALK: CoM push duration, also the scheduler's gait start delay
-VEL_LIMIT = 0.3       # clamp on the commanded speed (also the StancePlanner's v_max)
+START_DELAY_S = 0.25
+VEL_LIMIT = 0.3
 
 
 def build():
@@ -48,9 +48,8 @@ def build():
 
     mpc = MPC(MPCConfig(
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
-        f_min=0.0, f_max=float(G * mass / 4 * 2.25),
+        f_min=0.0, f_max=float(G * mass / 4 * 2.3),
         # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
-        # (overwritten by Q_HOLD in Core.__init__)
         Q_diag=np.array([20, 30, 50,
                          1, 1, 50,
                          40, 1, 1,
@@ -67,8 +66,7 @@ def build():
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
-    core = Core(CoreConfig(mpc, lc, solve_period_s=0.02,
-                push_s=PUSH_S, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector))
+    core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, start_delay_s=START_DELAY_S, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector))
 
     # start the estimator at the known spawn pose
     # (state.pos is the CoM, so initialise it at the CoM, not the body origin)

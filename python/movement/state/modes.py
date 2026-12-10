@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 class Mode(IntEnum):
     STAND = 0
-    PUSH = 1
+    START = 1       # fixed delay to hint MPC
     WALK = 2
 
 
@@ -35,24 +35,23 @@ class StandMode(ModeState):
     def update(self, core, tick):
         sch = core.scheduler
         ready = core.t_engaged >= core.ramp_s and sch.is_standing and not sch.is_stopping and sch.stance.all()
-        return Mode.PUSH if (tick.motion.moving and ready) else None
+        return Mode.START if (tick.motion.moving and ready) else None
 
 
-class PushMode(ModeState):
-    mode = Mode.PUSH
-    tracks_command = True
+class StartMode(ModeState):
+    mode = Mode.START
+    tracks_command = True      # first swing targets already follow the command
 
     def enter(self, core, tick):
-        core.com.begin_push(tick.motion.v_world)
-        core.gait.start_walk(tick.motion.gait_speed, delay_s=core.push_s)
+        core.com.begin_delay()
+        core.gait.start_walk(tick.motion.gait_speed, delay_s=core.start_delay_s)
         core.feet.clear_planned()
 
     def update(self, core, tick):
-        core.com.update_push(tick.dt, tick.motion.v_world)
         return Mode.WALK if core.scheduler.start_in_s <= tick.dt else None
 
     def exit(self, core, tick):
-        core.com.end_push()
+        core.com.begin_walk()
 
     def predict_com(self, core, tick, t_ahead):
         return core.com_at(tick, t_ahead)[0]
@@ -82,4 +81,4 @@ class WalkMode(ModeState):
 
 
 def make_modes():
-    return {m.mode: m for m in (StandMode(), PushMode(), WalkMode())}
+    return {m.mode: m for m in (StandMode(), StartMode(), WalkMode())}

@@ -19,7 +19,7 @@ class GaitPolicy:
         self.period_range = (period_range_s[0], period_range_s[1])
 
     def period(self, speed: float, latched: bool = False) -> float:
-        """Walk-gait period for the given speed [m/s].
+        """Walk-gait period for the given gait_speed [m/s].
         latched=True: the period actually in effect (the scheduler only adopts a new one at phase
         wrap), which is what the MPC preview and announced swings must assume"""
         sch = self.scheduler
@@ -31,7 +31,7 @@ class GaitPolicy:
         return float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self.period_range))
 
     def start_walk(self, speed: float, delay_s: float) -> None:
-        """Called when a push begins: pick the period and schedule the first liftoff"""
+        """Pick the period and schedule the first liftoff"""
         self.scheduler.set_period(self.period(speed))
         self.scheduler.set_gait(self.walk_gait, delay_s=delay_s)
 

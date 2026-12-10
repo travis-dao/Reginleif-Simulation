@@ -41,7 +41,7 @@ class CoreConfig:
     leg_controller: LegController
     solve_period_s: float = 0.03
     ramp_s: float = 1.0
-    push_s: float = 0.3                  # STAND -> WALK ramp duration
+    start_delay_s: float = 0.3                  # STAND -> WALK ramp duration
     walk_accel_mps2: float = 0.5           # CoM reference acceleration limit while walking
     vel_limit_mps: float = 0.3           # clamp on the commanded speed
     walk_gait: str = "walk"
@@ -64,17 +64,13 @@ class Core:
         self.cmd = self.lc.cmd                 # LegCommand: written here, read by the LegController (shared object)
         self.body_cmd = BodyCommand()
         self.motion_cmd = MotionCommand(cfg.vel_limit_mps)
-        self.push_s = float(cfg.push_s)
+        self.start_delay_s = float(cfg.start_delay_s)
 
         # gait + trajectory
         self.swing = SwingPlanner()
         self.scheduler = ContactScheduler()
         self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s)
-        self.com = CoMReference(
-            StancePlanner(omega=5.0 / cfg.push_s, a_max=2.0, v_max=cfg.vel_limit_mps),
-            walk_accel_mps2=cfg.walk_accel_mps2,
-            max_lag_m=cfg.ref_max_lag_m,
-        )
+        self.com = CoMReference(walk_accel_mps2=cfg.walk_accel_mps2, max_lag_m=cfg.ref_max_lag_m)
         self.touchdown = TouchdownMonitor(detector=cfg.contact_detector)
         self.feet = SwingCoordinator(
             scheduler=self.scheduler, swing=self.swing, touchdown=self.touchdown, lc=self.lc,
@@ -89,7 +85,7 @@ class Core:
             stance_fn=self.lc.stance_flags
         ))
         self.state: State = self.estimator.state
-        self._modes = make_modes()                      # all modes = stand, push, walk
+        self._modes = make_modes()
         self.mode = Mode.STAND                          # current mode
         self._state: ModeState = self._modes[self.mode] # mode -> move_ state
 
@@ -187,7 +183,6 @@ class Core:
         cmd.z_des_m = self.body_cmd.z_ref
         cmd.roll_des, cmd.pitch_des = self.body_cmd.roll_ref, self.body_cmd.pitch_ref
         cmd.swing_p_w, cmd.swing_v_w = swing_p_w, swing_v_w
-        cmd.com_shift_w = self.com.push_shift
 
         wr = self._state.walk_ref(self)
         if wr is not None:
@@ -234,8 +229,7 @@ class Core:
 
     # ------------------------------------------------------------------ CoM reference
     def com_at(self, tick: Tick, t_ahead: float):
-        return self.com.at(t_ahead, tick.motion.v_world, self.holding, self.scheduler.start_in_s,
-                   tick.motion.vel_heading, tick.motion.yaw, tick.motion.yaw_rate)
+        return self.com.at(t_ahead, self.holding, self.scheduler.start_in_s, tick.motion.vel_heading, tick.motion.yaw, tick.motion.yaw_rate)
 
     # ------------------------------------------------------------------ contacts / feet
     def _contact_horizon(self) -> List[List[bool]]:
