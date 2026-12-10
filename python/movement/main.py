@@ -51,9 +51,9 @@ def build():
         f_min=0.0, f_max=float(G * mass / 4 * 2.25),
         # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
         # (overwritten by Q_HOLD in Core.__init__)
-        Q_diag=np.array([20, 40, 50,
+        Q_diag=np.array([20, 30, 50,
                          1, 1, 50,
-                         1, 1, 1,
+                         40, 1, 1,
                          50, 20, 5,
                          0]),
     ))
@@ -127,7 +127,7 @@ def sim():
                         if t_ready is None:
                             t_ready = data.time
                         if t_walk is None and data.time - t_ready > WALK_DELAY_S:
-                            core.set_velocity(WALK_VEL)      # STAND -> PUSH -> WALK
+                            core.set_velocity(WALK_VEL, 0.1)      # STAND -> PUSH -> WALK
                             t_walk = data.time
                             print(f"t={data.time:.2f} walk command {WALK_VEL}")
                         elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:

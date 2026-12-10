@@ -116,11 +116,11 @@ class Core:
     def set_attitude(self, roll_rad: float, pitch_rad: float) -> None:
         self.body_cmd.set_attitude(roll_rad, pitch_rad)
 
-    def set_velocity(self, vel_xy_mps) -> None:
+    def set_velocity(self, vel_xy_mps, yaw_rate=0.0) -> None:
         """Command a body velocity (heading frame: x forward, y left) in m/s.
         Nonzero from STAND starts PUSH -> WALK (once the MPC force ramp has finished);
         zero while walking stops the gait and returns to STAND. Speed is clamped to vel_limit"""
-        self.motion_cmd.set_velocity(vel_xy_mps)
+        self.motion_cmd.set_velocity(vel_xy_mps, yaw_rate)
 
     @property
     def holding(self) -> bool:
@@ -159,7 +159,7 @@ class Core:
         self.t_engaged += dt_s
         self.mpc_runner.advance(dt_s)
         s0 = self.state
-        motion = self.motion_cmd.begin_tick(s0.yaw, inhibit=self.touchdown.fault)  # unwraps yaw_des to s0.yaw's branch
+        motion = self.motion_cmd.begin_tick(s0.yaw, dt_s, self.touchdown.fault, turn_ok=(self.mode == Mode.WALK and not self.holding))
         return Tick(dt_s, s0, foot_pos_world(s0, self.lc.foot_pos_body_m()), motion)
 
     def update(self, dt_s: float) -> Optional[MPCResult]:
@@ -210,7 +210,8 @@ class Core:
         landing = landing_steps(contact)
         plan = self.feet.announce_targets(tick, self._foot_ctx(tick), landing)
         problem = build_problem(
-            self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body_cmd, tick.motion.yaw,
+            self.mpc.N, self.mpc.cfg.dt, tick.s0, tick.foot_w, self.body_cmd, 
+            tick.motion.yaw, tick.motion.yaw_rate,
             lambda t: self.com_mpc_at(tick, t),
             contact, landing, plan.planned, plan.target,
         )
@@ -233,7 +234,8 @@ class Core:
 
     # ------------------------------------------------------------------ CoM reference
     def com_at(self, tick: Tick, t_ahead: float):
-        return self.com.at(t_ahead, tick.motion.v_world, self.holding, self.scheduler.start_in_s)
+        return self.com.at(t_ahead, tick.motion.v_world, self.holding, self.scheduler.start_in_s,
+                   tick.motion.vel_heading, tick.motion.yaw, tick.motion.yaw_rate)
 
     # ------------------------------------------------------------------ contacts / feet
     def _contact_horizon(self) -> List[List[bool]]:
@@ -245,8 +247,9 @@ class Core:
         the post-mode-update, post-scheduler state"""
         return FootContext(
             heading_rot2=tick.motion.rot2,
-            period_latched=self.gait.period(tick.motion.speed, latched=True),
+            period_latched=self.gait.period(tick.motion.gait_speed, latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
+            yaw_rate=tick.motion.yaw_rate
         )
 
     def lean_xy(self, tick: Tick) -> np.ndarray:

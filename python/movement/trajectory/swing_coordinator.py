@@ -13,6 +13,7 @@ class FootContext:
     heading_rot2: np.ndarray                    # (2, 2) heading frame -> world
     period_latched: float                       # walk-gait period actually in effect [s]
     com_pred: Callable[[float], np.ndarray]     # t_ahead -> (2,) predicted CoM xy; only valid during the call
+    yaw_rate: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -56,15 +57,16 @@ class SwingCoordinator:
     # ------------------------------------------------------------------ planning
     def _plan_swing(self, tick, ctx: FootContext, i: int, T_swing: float, T_stance: float, t_td: float) -> None:
         """Plan leg i's swing (start, Raibert target, ground z). t_td = time until touchdown."""
-        com_pred = ctx.com_pred(t_td)
         others = [j for j in np.flatnonzero(self.scheduler.stance) if j != i]
         z_g = float(tick.foot_w[others, 2].mean()) if others else float(tick.foot_w[i, 2])
-        hip_xy = com_pred + ctx.heading_rot2 @ self.lc.nominal_foot_body_m(i)[:2]
+        t_mid = t_td + 0.5 * T_stance
+        yaw_mid = tick.motion.yaw + ctx.yaw_rate * t_mid
+        c, s = np.cos(yaw_mid), np.sin(yaw_mid)
+        R_mid = np.array([[c, -s], [s, c]])
+        hip_xy = ctx.com_pred(t_mid) + R_mid @ self.lc.nominal_foot_body_m(i)[:2]
 
-        # target slightly below the ground estimate: the foot arrives with a little force instead
-        # of hovering at zero force where the contact detector flickers
-        self.swing.begin(i, tick.foot_w[i], hip_xy, tick.s0.linear_vel[:2],
-                         z_g - self.touchdown.cfg.overshoot_m, T_swing, T_stance)
+        # the hip is already at mid-stance, so drop the feed-forward term:
+        self.swing.begin(i, tick.foot_w[i], hip_xy, tick.s0.linear_vel[:2], z_g - self.touchdown.cfg.overshoot_m, T_swing, T_stance=0.0)
         self.planned[i] = True
 
     def announce_targets(self, tick, ctx: FootContext, landing: List[Optional[int]]) -> FootPlan:

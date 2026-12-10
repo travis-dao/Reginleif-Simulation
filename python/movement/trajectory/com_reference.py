@@ -103,7 +103,7 @@ class CoMReference:
         """CoM shift the stance legs should follow (zero outside PUSH)."""
         return self._stance_planner.com_displacement.copy() if self._phase == Phase.PUSH else np.zeros(2)
 
-    def at(self, t_ahead: float, v_goal: np.ndarray, holding: bool, push_left_s: float) -> Tuple[np.ndarray, np.ndarray]:
+    def at(self, t_ahead: float, v_goal: np.ndarray, holding: bool, push_left_s: float, vel_heading=None, yaw=0.0, yaw_rate=0.0) -> Tuple[np.ndarray, np.ndarray]:
         """Reference (pos, vel) t_ahead seconds from now.
         Pass the CURRENT v_goal / holding / push_left_s: the scheduler has advanced since step_walk() ran this tick"""
         if self._phase == Phase.PUSH:                                       # predicting while still pushing
@@ -115,10 +115,18 @@ class CoMReference:
             return self._extrapolate(self._base_xy + pos, vel, v_goal, t_ahead - push_left_s) # continue as a walk for the remaining time
         
         if self._phase == Phase.WALK:                                       # predicting while walking
-            v = np.zeros(2) if holding else v_goal
-            return self._extrapolate(self._ref_xy, self._v_ref, v, t_ahead)
+            return self._chain(self._ref_xy, self._v_ref, vel_heading, yaw, yaw_rate, holding, t_ahead)
         
         return self._hold_xy.copy(), np.zeros(2)                            # HOLD: stay at the hold point with zero velocity
+
+    def _chain(self, p, v, vh, yaw, wz, holding, t, h=0.1):
+        n = max(1, int(np.ceil(t / h))); dt = t / n
+        for k in range(n):
+            yk = yaw + wz*(k+0.5)*dt        # midpoint
+            c, s = np.cos(yk), np.sin(yk)
+            vg = np.zeros(2) if holding else np.array([[c, -s], [s, c]]) @ vh
+            p, v = self._extrapolate(p, v, vg, dt)
+        return p, v
 
     def _extrapolate(self, p: np.ndarray, v: np.ndarray, v_goal: np.ndarray, t: float) -> Tuple[np.ndarray, np.ndarray]:
         """Position/velocity t seconds ahead when velocity slews from v to v_goal at the walk acceleration."""

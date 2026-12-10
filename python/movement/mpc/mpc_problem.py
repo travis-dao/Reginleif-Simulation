@@ -8,7 +8,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from ..command.body_command import BodyCommand
-from .mpc import MPCProblem, State, NX, IDX_THETA, IDX_POS, IDX_VEL, IDX_G, NUM_LEGS
+from .mpc import MPCProblem, State, NX, IDX_THETA, IDX_POS, IDX_OMEGA, IDX_VEL, IDX_G, NUM_LEGS
 
 __all__ = ["landing_steps", "reference", "foot_rel_pos", "build_problem"]
 
@@ -31,7 +31,7 @@ def landing_steps(contact: List[List[bool]]) -> List[Optional[int]]:
     return landing
 
 
-def reference(n: int, dt: float, s0: State, body: BodyCommand, yaw_des: float, com_at: ComAt) -> List[np.ndarray]:
+def reference(n: int, dt: float, s0: State, body: BodyCommand, yaw_des: float, yaw_rate: float, com_at: ComAt) -> List[np.ndarray]:
     """Desired state for each horizon step.
 
     Indexing: horizon step 0 is the measured state s0, so out[k] is the desired state at horizon
@@ -39,10 +39,12 @@ def reference(n: int, dt: float, s0: State, body: BodyCommand, yaw_des: float, c
     """
     out = []
     for k in range(n):
+        t = (k + 1) * dt
         x = np.zeros(NX)
-        x[IDX_THETA:IDX_THETA + 3] = [body.roll_ref, body.pitch_ref, yaw_des]
+        x[IDX_THETA:IDX_THETA + 3] = [body.roll_ref, body.pitch_ref, yaw_des + yaw_rate * t]
         p, v = com_at((k + 1) * dt)
         x[IDX_POS:IDX_POS + 3] = [p[0], p[1], body.z_ref]
+        x[IDX_OMEGA + 2] = yaw_rate          # world-z angular velocity
         x[IDX_VEL:IDX_VEL + 2] = v
         x[IDX_G] = s0.g
         out.append(x)
@@ -80,6 +82,7 @@ def build_problem(
     foot_w: np.ndarray,
     body: BodyCommand,
     yaw_des: float,
+    yaw_rate: float,
     com_at: ComAt,
     contact: List[List[bool]],
     landing: List[Optional[int]],
@@ -88,6 +91,6 @@ def build_problem(
 ) -> MPCProblem:
     """Assemble one MPCProblem. Call this AFTER the swing targets for this solve have been
     announced, since `planned` and `targets` are read here."""
-    x_ref = reference(n, dt, s0, body, yaw_des, com_at)
+    x_ref = reference(n, dt, s0, body, yaw_des, yaw_rate, com_at)
     feet = foot_rel_pos(n, s0.pos, foot_w, x_ref, contact, landing, planned, targets)
     return MPCProblem(x0=s0, x_ref=x_ref, foot_rel_pos=feet, contact=contact)

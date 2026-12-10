@@ -44,7 +44,7 @@ class PushMode(ModeState):
 
     def enter(self, core, tick):
         core.com.begin_push(tick.motion.v_world)
-        core.gait.start_walk(tick.motion.speed, delay_s=core.push_s)
+        core.gait.start_walk(tick.motion.gait_speed, delay_s=core.push_s)
         core.feet.clear_planned()
 
     def update(self, core, tick):
@@ -67,7 +67,7 @@ class WalkMode(ModeState):
 
     def update(self, core, tick):
         core.com.step_walk(tick.dt, tick.motion.v_world, core.holding, tick.s0.pos[:2] - core._lean_p)
-        core.gait.update(tick.motion.moving, tick.motion.speed)
+        core.gait.update(tick.motion.moving, tick.motion.gait_speed)
         sch = core.scheduler
         return Mode.STAND if (sch.is_standing and sch.stance.all()) else None
 
