@@ -38,19 +38,19 @@ def main():
         print(f"{name:15s}: {angle_deg:7.2f}°")
 
     # Print world-frame positions of the foot link spheres.
-    print("\nFoot Sphere Positions (world frame, meters):")
-    for leg in range(4):
-        geom_name = f"{['leg0', 'leg1', 'leg2', 'leg3'][leg]}_lower_leg_link_sphere"
-        geom_id = mujoco.mj_name2id(
-            model, mujoco.mjtObj.mjOBJ_GEOM, geom_name
-        )
+    # print("\nFoot Sphere Positions (world frame, meters):")
+    # for leg in range(4):
+    #     geom_name = f"{['leg0', 'leg1', 'leg2', 'leg3'][leg]}_lower_leg_link_sphere"
+    #     geom_id = mujoco.mj_name2id(
+    #         model, mujoco.mjtObj.mjOBJ_GEOM, geom_name
+    #     )
 
-        if geom_id == -1:
-            print(f"{geom_name}: NOT FOUND")
-            continue
+    #     if geom_id == -1:
+    #         print(f"{geom_name}: NOT FOUND")
+    #         continue
 
-        x, y, z = data.geom_xpos[geom_id]
-        print(f"{geom_name:30s}: x={x: .4f}, y={y: .4f}, z={z: .4f}")
+    #     x, y, z = data.geom_xpos[geom_id]
+    #     print(f"{geom_name:30s}: x={x: .4f}, y={y: .4f}, z={z: .4f}")
 
     print()
 

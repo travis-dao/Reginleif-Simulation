@@ -6,20 +6,20 @@ import math
 from movement.util.limits import JointConfig
 
 REF_JOINT_ANGLES_DEG = {
-    "leg2_coxa": 90.0, "leg2_femur": 90.0, "leg2_tibia": 90.0,
-    "leg1_coxa": 90.0, "leg1_femur": 90.0, "leg1_tibia": 90.0,
-    "leg3_coxa": 90.0, "leg3_femur": 90.0, "leg3_tibia": 90.0,
-    "leg0_coxa": 90.0, "leg0_femur": 90.0, "leg0_tibia": 90.0,
+    "leg0_coxa": 90.0, "leg0_femur": 90.0, "leg0_tibia": 90.0, "leg0_ankle": 0,
+    "leg1_coxa": 90.0, "leg1_femur": 90.0, "leg1_tibia": 90.0, "leg1_ankle": 180,
+    "leg2_coxa": 90.0, "leg2_femur": 90.0, "leg2_tibia": 90.0, "leg2_ankle": 180,
+    "leg3_coxa": 90.0, "leg3_femur": 90.0, "leg3_tibia": 90.0, "leg3_ankle": 0,
 }
 REF_JOINT_ANGLES = {
     k: math.radians(v) for k, v in REF_JOINT_ANGLES_DEG.items()
 }
 
 INITIAL_JOINT_ANGLES_DEG = {
-    "leg2_coxa": 120, "leg2_femur": 150, "leg2_tibia": 50,
-    "leg1_coxa": 60,  "leg1_femur": 150, "leg1_tibia": 50,
-    "leg3_coxa": 60,  "leg3_femur": 30,  "leg3_tibia": 130,
-    "leg0_coxa": 120, "leg0_femur": 30,  "leg0_tibia": 130,
+    "leg0_coxa": 120, "leg0_femur": 30,  "leg0_tibia": 120, "leg0_ankle": 0,
+    "leg1_coxa": 60,  "leg1_femur": 150, "leg1_tibia": 60, "leg1_ankle": 180,
+    "leg2_coxa": 120, "leg2_femur": 150, "leg2_tibia": 60, "leg2_ankle": 180,
+    "leg3_coxa": 60,  "leg3_femur": 30,  "leg3_tibia": 120, "leg3_ankle": 0,
 }
 INITIAL_JOINT_ANGLES = {
     k: math.radians(v) for k, v in INITIAL_JOINT_ANGLES_DEG.items()
@@ -67,7 +67,6 @@ def new_name(old: str) -> str:
             return f"{new_leg}_{remainder}"
 
     return old
-
 
 
 def remap_xml_names(root):
@@ -169,14 +168,14 @@ def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float 
     for geom in wb.iter("geom"):
         name = geom.get("name", "")
 
-        if name.endswith("_sphere"):
+        if name.endswith("_foot_link_geom"):
             geom.set("contype", "1")
             geom.set("conaffinity", "1")
             geom.set("friction", "2.0 0.1 0.1")
             foot_geoms.append(name)
 
     if not foot_geoms:
-        raise ValueError("No foot geoms ending in '_sphere' found")
+        raise ValueError("No foot geoms ending in '_foot_link_geom' found")
 
     # print(f"Configured foot friction for: {foot_geoms}")
 

@@ -19,3 +19,5 @@ Running: ~0.2 m/s
 Gait: 0.5-0.75 duty
 
 Impulse (lateral jump)
+
+Reorientation jumps

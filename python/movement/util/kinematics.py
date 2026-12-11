@@ -48,26 +48,25 @@ class IK:
 
 class FK:
     @staticmethod
-    def solve(angles: Theta3, coxa_offset: float, femur: float, tibia: float) -> Vec3:
+    def solve(angles: Theta3, coxa_offset: float, femur: float, tibia: float, ankle: float = 0.0) -> Vec3:
         """Inverse of IK.solve: IK-convention angles (deg) -> foot position (mm), leg frame."""
         coxa = angles.coxa * DEG_TO_RAD
         phi_f = angles.femur * DEG_TO_RAD
         phi_t = phi_f + angles.tibia * DEG_TO_RAD - math.pi
 
         r = femur * math.sin(phi_f) + tibia * math.sin(phi_t)
-        z = -(femur * math.cos(phi_f) + tibia * math.cos(phi_t))
+        z = -(femur * math.cos(phi_f) + tibia * math.cos(phi_t)) - ankle
 
         rho = r + coxa_offset
         return Vec3(rho * math.cos(coxa), rho * math.sin(coxa), z)
 
     @staticmethod
-    def solve_servo(leg_id: int, servo_angles: Theta3, coxa_offset: float,
-                    femur: float, tibia: float) -> Vec3:
+    def solve_servo(leg_id: int, servo_angles: Theta3, coxa_offset: float, femur: float, tibia: float, ankle: float = 0.0) -> Vec3:
         """Measured joint angles (deg, servo convention) -> leg-frame foot position (mm),
         undoing the left-side invert and the right-side y flip."""
         right = leg_id == 1 or leg_id == 2
         a = servo_angles if right else IK.invert_angles(servo_angles)
-        p = FK.solve(a, coxa_offset, femur, tibia)
+        p = FK.solve(a, coxa_offset, femur, tibia, ankle)
         if right:
             p.y *= -1.0
         return p
@@ -130,6 +129,20 @@ class LegDriver:
             dof.append(np.array(d_ids))
         self._act_idx, self._q_idx, self._dof_idx = act, qpos, dof
 
+        # independent ankle module
+        self._ankle_act, self._ankle_q, self._ankle_dof = [], [], []
+        for leg in self.LEG_NAMES:
+            aid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{leg}_ankle_act")
+            jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"{leg}_ankle")
+            if aid == -1 or jid == -1:
+                raise KeyError(f"Ankle actuator/joint for '{leg}' not found in model")
+            self._ankle_act.append(aid)
+            self._ankle_q.append(model.jnt_qposadr[jid])
+            self._ankle_dof.append(model.jnt_dofadr[jid])
+        self.kp_ankle = 3.0        # Nm/rad, tune
+        self.kd_ankle = 0.05       # Nm s/rad
+        self.tau_max_ankle = 3.0   # Nm, tune
+
     def set_torques(self, leg_idx: int, tau_nm) -> None:
         """Joint torques (Nm), servo-joint convention (same sign as the angles get_angles reports)."""
         self.data.ctrl[self._act_idx[leg_idx]] = np.asarray(tau_nm, dtype=float)
@@ -148,3 +161,27 @@ class LegDriver:
     def get_bias(self, leg_idx: int) -> np.ndarray:
         """Gravity + Coriolis torques of this leg's joints (sim only; on hardware use a model)."""
         return self.data.qfrc_bias[self._dof_idx[leg_idx]].copy()
+
+    # -------------------------- ANKLE -------------------------- 
+    def get_ankle_angle(self, leg_idx: int) -> float:
+        """Measured ankle angle (deg), servo convention."""
+        return float(self.data.qpos[self._ankle_q[leg_idx]]) * RAD_TO_DEG
+
+    def get_ankle_velocity(self, leg_idx: int) -> float:
+        return float(self.data.qvel[self._ankle_dof[leg_idx]])
+
+    def ankle_target_deg(self, leg_idx: int) -> float:
+        """Servo-convention ankle angle that keeps the foot link vertical in the body frame."""
+        a = self.get_angles(leg_idx)
+        right = leg_idx == 1 or leg_idx == 2
+        return (360.0 if right else 180.0) - a.femur - a.tibia
+
+    def hold_ankle_vertical(self, leg_idx: int) -> None:
+        q = self.get_ankle_angle(leg_idx) * DEG_TO_RAD
+        qd = self.get_ankle_velocity(leg_idx)
+        q_des = self.ankle_target_deg(leg_idx) * DEG_TO_RAD
+        qd_fd, qd_td = self.get_velocities(leg_idx)[1:3]
+        qd_des = -(qd_fd + qd_td)                      # target's own rate, same on both sides
+        tau = self.kp_ankle * (q_des - q) + self.kd_ankle * (qd_des - qd)
+        tau += self.data.qfrc_bias[self._ankle_dof[leg_idx]]   # gravity comp, sim only
+        self.data.ctrl[self._ankle_act[leg_idx]] = np.clip(tau, -self.tau_max_ankle, self.tau_max_ankle)

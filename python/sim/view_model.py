@@ -18,7 +18,7 @@ util.build_sim_xml(config.SRC, config.DST)
 model = mujoco.MjModel.from_xml_path(config.DST)
 data = mujoco.MjData(model)
 
-base_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
+base_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
 
 mujoco.mj_resetData(model, data)
 

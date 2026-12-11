@@ -1,5 +1,5 @@
-SRC = "models/spider/spider.xml"
-DST = "models/spider/reginleif.xml"
+SRC = "models/reginleif/reginleif.xml"
+DST = "models/reginleif/reginleif_sim.xml"
 
 START_HEIGHT = 0.5 # drop height
 STAND_HEIGHT = 0.07 # measure

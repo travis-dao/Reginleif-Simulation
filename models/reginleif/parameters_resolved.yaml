@@ -10,11 +10,27 @@ L_motor_power: 67.5
 L_motor_r: 0.02881215622469601
 L_motor_rho: 2125.942654782195
 L_motor_velocity: 45.0
+ankle_marker_r: 0.004
+ankle_mot: L
+ankle_motor_L: 0.038829805644702925
+ankle_motor_armature: 0.0015156519564439464
+ankle_motor_damping: 0.002
+ankle_motor_effort: 6.0
+ankle_motor_friction: 0.02
+ankle_motor_r: 0.02881215622469601
+ankle_motor_rho: 2125.942654782195
+ankle_motor_velocity: 45.0
+ankle_range:
+- -1.0
+- 1.0
 coxa_length: 0.075
-coxa_offset: 0.0
 foot_color: 256.0 256.0 256.0 1.0
-foot_sphere_r: 0.016308518370775228
-foot_sphere_scale: 1.5
+foot_h: 0.040812156224696014
+foot_l: 0.02
+foot_rho: 301.0
+foot_sole_t: 0.012
+foot_top_drop: 0.0
+foot_w: 0.03
 hip_pitch_mot: L
 hip_pitch_motor_L: 0.038829805644702925
 hip_pitch_motor_armature: 0.0015156519564439464

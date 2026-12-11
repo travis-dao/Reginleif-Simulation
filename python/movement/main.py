@@ -19,8 +19,7 @@ from input import StateVisualizer, InputController
 
 LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
 
-SPHERE_R = 0.0163085
-START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + SPHERE_R + 0.002   # hip height + foot radius + 2 mm
+START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + 1      # includes ankle height
 
 # walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
 # x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)

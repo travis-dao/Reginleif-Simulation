@@ -1,4 +1,4 @@
-robot: spider
+robot: reginleif
 actuator_checks:
   classes:
     L:
@@ -94,12 +94,12 @@ segment_densities:
           the measurement implies
   warnings: []
 actuator_mass_audit:
-  n_joints: 12
-  charged_by_motor_law_kg: 2.5834
-  emitted_motor_geom_kg: 2.5834
+  n_joints: 16
+  charged_by_motor_law_kg: 3.4446
+  emitted_motor_geom_kg: 3.4446
   emitted_over_charged: 1.0
 actuator_packing:
-  n_actuator_geoms: 12
+  n_actuator_geoms: 16
   n_exempt: 0
   n_overlapping_pairs: 0
   n_neutral_pose_pairs: 0
@@ -131,21 +131,23 @@ actuator_in_structure:
     drives: hip_yaw
     inside_cm3: 73.6
 mass_kg:
+  foot: 0.0295
   link: 1.9581
-  motor: 2.5834
+  motor: 3.4446
   torso: 1.1318
-total_mass_kg: 5.6733
+total_mass_kg: 6.564
 mass_composition_check:
   reference_population: quadruped
   size_metric: leg_length_m
-  total_mass_kg: 5.673319211752432
+  total_mass_kg: 6.563950609506202
   by_role_kg:
     torso: 1.1317657622134707
-    motor: 2.583446088291149
+    motor: 3.444594784388199
     link: 1.9581073612478122
+    foot: 0.029482701656720397
   checks:
   - quantity: actuator_mass_fraction
-    value: 0.4554
+    value: 0.5248
     status: ok
     median: 0.448
     p10: 0.28167
@@ -155,7 +157,7 @@ mass_composition_check:
     n: 20
     unit: ''
   - quantity: trunk_mass_fraction
-    value: 0.1995
+    value: 0.1724
     status: outside_measured_range
     median: 0.46782
     p10: 0.42428
@@ -165,7 +167,7 @@ mass_composition_check:
     n: 20
     unit: ''
   - quantity: total_mass_vs_size_kg
-    value: 5.673
+    value: 6.564
     status: ok
     predicted: 7.939
     lo_2sigma: 4.644
@@ -240,9 +242,9 @@ link_render:
       r_drawn_m: 0.01359
       length_m: 0.075
 link_inset:
-  n_links_inset: 8
+  n_links_inset: 12
   removed_fraction_of_length:
-  - 0.3936
+  - 0.2442
   - 0.635
   rule: "a structural link stops at its actuator housing face plus a bolt flange,\
     \ rather than running to the joint centre through the motor \u2014 see core/tree_ops.py:link_span"
@@ -252,6 +254,11 @@ link_inset:
     \ and how much it interpenetrates depends on the angle \u2014 core/packing.py\
     \ governs that pair instead"
   links:
+    fl_lower_leg_link_link:
+      joint_to_joint_m: 0.195
+      structural_m: 0.147376
+      removed_m: 0.047624
+      removed_frac: 0.2442
     fl_upper_leg_link_link:
       joint_to_joint_m: 0.121
       structural_m: 0.073376
@@ -262,6 +269,11 @@ link_inset:
       structural_m: 0.027376
       removed_m: 0.047624
       removed_frac: 0.635
+    fr_lower_leg_link_link:
+      joint_to_joint_m: 0.195
+      structural_m: 0.147376
+      removed_m: 0.047624
+      removed_frac: 0.2442
     fr_upper_leg_link_link:
       joint_to_joint_m: 0.121
       structural_m: 0.073376
@@ -272,6 +284,11 @@ link_inset:
       structural_m: 0.027376
       removed_m: 0.047624
       removed_frac: 0.635
+    rl_lower_leg_link_link:
+      joint_to_joint_m: 0.195
+      structural_m: 0.147376
+      removed_m: 0.047624
+      removed_frac: 0.2442
     rl_upper_leg_link_link:
       joint_to_joint_m: 0.121
       structural_m: 0.073376
@@ -282,6 +299,11 @@ link_inset:
       structural_m: 0.027376
       removed_m: 0.047624
       removed_frac: 0.635
+    rr_lower_leg_link_link:
+      joint_to_joint_m: 0.195
+      structural_m: 0.147376
+      removed_m: 0.047624
+      removed_frac: 0.2442
     rr_upper_leg_link_link:
       joint_to_joint_m: 0.121
       structural_m: 0.073376
@@ -301,13 +323,13 @@ structural_links:
     joint_to_joint_m: 0.195
     lambda_kg_per_m: 0.9685
     target_kg: 0.1889
-    fixed_in_segment_kg: 0.0117
-    structural_length_m: 0.195
+    fixed_in_segment_kg: 0.0
+    structural_length_m: 0.147376
     class_density_kg_m3: 644.16
-    density_kg_m3: 767.15
+    density_kg_m3: 1082.11
     r_m: 0.019415
     r_cap_m: 0.019415
-    emitted_member_kg: 0.1771
+    emitted_member_kg: 0.1889
     density_raised_at_cap: true
     floored_at_5pct: false
   fl_upper_leg_link_link:
@@ -352,13 +374,13 @@ structural_links:
     joint_to_joint_m: 0.195
     lambda_kg_per_m: 0.9685
     target_kg: 0.1889
-    fixed_in_segment_kg: 0.0117
-    structural_length_m: 0.195
+    fixed_in_segment_kg: 0.0
+    structural_length_m: 0.147376
     class_density_kg_m3: 644.16
-    density_kg_m3: 767.15
+    density_kg_m3: 1082.11
     r_m: 0.019415
     r_cap_m: 0.019415
-    emitted_member_kg: 0.1771
+    emitted_member_kg: 0.1889
     density_raised_at_cap: true
     floored_at_5pct: false
   fr_upper_leg_link_link:
@@ -403,13 +425,13 @@ structural_links:
     joint_to_joint_m: 0.195
     lambda_kg_per_m: 0.9685
     target_kg: 0.1889
-    fixed_in_segment_kg: 0.0117
-    structural_length_m: 0.195
+    fixed_in_segment_kg: 0.0
+    structural_length_m: 0.147376
     class_density_kg_m3: 644.16
-    density_kg_m3: 767.15
+    density_kg_m3: 1082.11
     r_m: 0.019415
     r_cap_m: 0.019415
-    emitted_member_kg: 0.1771
+    emitted_member_kg: 0.1889
     density_raised_at_cap: true
     floored_at_5pct: false
   rl_upper_leg_link_link:
@@ -454,13 +476,13 @@ structural_links:
     joint_to_joint_m: 0.195
     lambda_kg_per_m: 0.9685
     target_kg: 0.1889
-    fixed_in_segment_kg: 0.0117
-    structural_length_m: 0.195
+    fixed_in_segment_kg: 0.0
+    structural_length_m: 0.147376
     class_density_kg_m3: 644.16
-    density_kg_m3: 767.15
+    density_kg_m3: 1082.11
     r_m: 0.019415
     r_cap_m: 0.019415
-    emitted_member_kg: 0.1771
+    emitted_member_kg: 0.1889
     density_raised_at_cap: true
     floored_at_5pct: false
   rr_upper_leg_link_link:
@@ -499,9 +521,9 @@ structural_links:
     floored_at_5pct: false
 foot_render: null
 xml_roundtrip:
-  written_mass_kg: 5.673305
-  in_memory_mass_kg: 5.673319
-  relative_drift: 2.43e-06
+  written_mass_kg: 6.563939
+  in_memory_mass_kg: 6.563951
+  relative_drift: 1.81e-06
   note: MuJoCo writes 6 significant figures; this is the cost of that rounding, not
     a modelling difference
 warnings:
@@ -532,5 +554,5 @@ warnings:
 - "295 cm3 of actuator is drawn inside the root mesh, so 0.19 kg is charged both at\
   \ the trunk's density and at the motor trend's \u2014 16% of the trunk, worst fl_yaw_motor_link_motor\
   \ at 74% buried."
-- trunk_mass_fraction = 0.200 is outside measured range (measured median 0.468, p10-p90
+- trunk_mass_fraction = 0.172 is outside measured range (measured median 0.468, p10-p90
   0.424-0.550, n=20 quadrupeds).

@@ -64,8 +64,7 @@ class LegController:
         self._state = State()
         self.nom_offset_xy = np.zeros((4, 2))  # per-leg shift of the nominal foot (body frame, m); grows with each step
 
-        self._foot_lf = [FK.solve_servo(i, self.driver.get_angles(i), BODY_COXA_X_MM,
-                                        FEMUR_LENGTH_MM, TIBIA_LENGTH_MM) for i in range(4)]
+        self._foot_lf = [FK.solve_servo(i, self.driver.get_angles(i), BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM, ANKLE_LENGTH_MM) for i in range(4)]
         self.last_tau = np.zeros((4, 3))
         self.last_tau_raw = np.zeros((4, 3))
 
@@ -95,10 +94,11 @@ class LegController:
         for i in range(4):
             q = self.driver.get_angles(i)
             qd = self.driver.get_velocities(i)
-            self._foot_lf[i] = FK.solve_servo(i, q, BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM)
+            self._foot_lf[i] = FK.solve_servo(i, q, BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM, ANKLE_LENGTH_MM)
             tau = self._leg_torque(i, q, qd, R_bw)
             self.last_tau[i] = tau
             self.driver.set_torques(i, tau)
+            self.driver.hold_ankle_vertical(i)
 
     # --------------------------- torque ---------------------------
     def _leg_torque(self, i: int, q: Theta3, qd: np.ndarray, R_bw: np.ndarray) -> np.ndarray:

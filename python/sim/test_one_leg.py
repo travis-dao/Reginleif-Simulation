@@ -13,7 +13,6 @@ PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
 from movement import *
-import movement.util.leg_config as leg_config
 
 import util
 from util import INITIAL_JOINT_ANGLES, OneLegCartesianPD
@@ -30,7 +29,7 @@ def vec3_array(v) -> np.ndarray:
 
 def main() -> None:
     # Build a separate XML for this experiment.
-    dst = str(Path(__file__).resolve().parents[2] / "models" / "spider" / "reginleif_one_leg.xml")
+    dst = str(Path(__file__).resolve().parents[2] / "models" / "reginleif" / "reginleif_one_leg.xml")
     util.build_sim_xml(config.SRC, dst, start_height=START_HEIGHT)
 
     model = mujoco.MjModel.from_xml_path(dst)
@@ -54,7 +53,9 @@ def main() -> None:
         tibia=float(servo_angles_deg[2]),
     )
 
-    fk_foot = FK.solve_servo(leg_id=LEG_ID, servo_angles=angles, coxa_offset=leg_config.BODY_COXA_X_MM, femur=leg_config.FEMUR_LENGTH_MM, tibia=leg_config.TIBIA_LENGTH_MM)
+    fk_foot = FK.solve_servo(leg_id=LEG_ID, servo_angles=angles, 
+                             coxa_offset=BODY_COXA_X_MM, femur=FEMUR_LENGTH_MM, 
+                             tibia=TIBIA_LENGTH_MM, ankle=ANKLE_LENGTH_MM)
 
     # FK returns millimetres in the leg frame.
     neutral_leg_mm = vec3_array(fk_foot)
