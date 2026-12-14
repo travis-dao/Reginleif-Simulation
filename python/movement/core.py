@@ -16,9 +16,10 @@ from .state.modes import Mode, ModeState, make_modes
 from .gait.contact_scheduler import ContactScheduler
 from .gait.gait_policy import GaitPolicy
 
-from .trajectory.planners import SwingPlanner, StancePlanner
+from .trajectory.planners import SwingPlanner
 from .trajectory.touchdown import TouchdownMonitor
 from .trajectory.swing_coordinator import SwingCoordinator, FootContext
+from .trajectory.hop import HopController, HopConfig
 
 from .command.body_command import BodyCommand
 from .command.motion_command import MotionCommand, MotionSnap
@@ -94,6 +95,10 @@ class Core:
         self._lean = 0.0              # current lean, heading-x [m]
         self._lean_p = np.zeros(2)    # current lean, world xy (set each tick)
 
+        self.hop = HopController(HopConfig())
+        self.hop_pending = False
+        self.hop_push_g = None
+
     @property
     def swing_err(self) -> np.ndarray:             # log: |swing ref - foot| per leg
         return self.feet.swing_err
@@ -117,6 +122,9 @@ class Core:
         Nonzero from STAND starts PUSH -> WALK (once the MPC force ramp has finished);
         zero while walking stops the gait and returns to STAND. Speed is clamped to vel_limit"""
         self.motion_cmd.set_velocity(vel_xy_mps, yaw_rate)
+
+    def request_hop(self, push_g: Optional[float] = None) -> None:
+        self.hop_pending, self.hop_push_g = True, push_g
 
     @property
     def holding(self) -> bool:
@@ -192,6 +200,7 @@ class Core:
 
         cmd.f_world = self.mpc_runner.f_world.copy()
         cmd.force_ramp = self._force_ramp()
+        self._state.apply(self, cmd)
 
     def _force_ramp(self) -> float:
         return min(1.0, self.t_engaged / self.ramp_s) if self.ramp_s > 0 else 1.0 # engaging mpc forces
@@ -199,6 +208,9 @@ class Core:
     def _step_solve(self, tick: Tick) -> Optional[MPCResult]:
         contact_changed = bool(self.scheduler.liftoff.any() or self.scheduler.touchdown.any())
         if not self.mpc_runner.due(contact_changed=contact_changed): # only solve at new dt or contact change
+            return self.mpc_runner.last_result
+        
+        if self.mode == Mode.JUMP:
             return self.mpc_runner.last_result
 
         contact = self._contact_horizon()

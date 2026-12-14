@@ -130,6 +130,8 @@ class StateEstimator:
         A = np.eye(NS)
         A[0:3, 3:6] = dt * np.eye(3)
         self.x = A @ self.x
+        if not any(c.stance_fn()):           # flight: nothing to read velocity from, so integrate gravity
+            self.x[5] += c.gravity_z * dt
 
         q_diag = np.zeros(NS)
         q_diag[0:3] = dt * c.process_pos

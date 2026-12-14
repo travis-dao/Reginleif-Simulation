@@ -6,11 +6,14 @@ import numpy as np
 if TYPE_CHECKING:
     from ..core import Core, Tick
 
+from ..trajectory.hop import HopPhase   # only needed if you want to inspect phases here
+
 
 class Mode(IntEnum):
     STAND = 0
     START = 1       # fixed delay to hint MPC
     WALK = 2
+    JUMP = 3
 
 
 class ModeState:
@@ -21,6 +24,7 @@ class ModeState:
     def enter(self, core: "Core", tick: "Tick") -> None: ...
     def exit(self, core: "Core", tick: "Tick") -> None: ...
     def update(self, core: "Core", tick: "Tick") -> Optional[Mode]: return None
+    def apply(self, core, cmd) -> None: ...      # post-publish LegCommand override hook
 
     def predict_com(self, core: "Core", tick: "Tick", t_ahead: float) -> np.ndarray:
         return tick.s0.pos[:2] + tick.s0.linear_vel[:2] * t_ahead     # constant velocity
@@ -35,7 +39,11 @@ class StandMode(ModeState):
     def update(self, core, tick):
         sch = core.scheduler
         ready = core.t_engaged >= core.ramp_s and sch.is_standing and not sch.is_stopping and sch.stance.all()
-        return Mode.START if (tick.motion.moving and ready) else None
+        if not ready:
+            return None
+        if core.hop_pending:
+            return Mode.JUMP
+        return Mode.START if tick.motion.moving else None
 
 
 class StartMode(ModeState):
@@ -48,6 +56,8 @@ class StartMode(ModeState):
         core.feet.clear_planned()
 
     def update(self, core, tick):
+        if core.hop_pending and abs(core.body_cmd.z_ref - core.body_cmd.z_cmd) < 1e-3:
+            return Mode.JUMP
         return Mode.WALK if core.scheduler.start_in_s <= tick.dt else None
 
     def exit(self, core, tick):
@@ -79,6 +89,24 @@ class WalkMode(ModeState):
     def walk_ref(self, core):
         return (core.com.ref_xy.copy(), core.com.v_ref.copy(), core.feet.anchor_w.copy())
 
+class JumpMode(ModeState):
+    mode = Mode.JUMP
+
+    def enter(self, core, tick):
+        core.hop_pending = False
+        core.hop.begin(core.body_cmd, core.lc.mass_kg, 1.2 * core.mpc.cfg.f_max, tick.foot_w - tick.s0.pos, core.hop_push_g)
+
+    def update(self, core, tick):
+        sensor = core.touchdown.detector is not None
+        contact = core.touchdown.contact if sensor else None
+        core.hop.update(tick.dt, tick.s0, tick.foot_w - tick.s0.pos, contact)
+        return Mode.STAND if core.hop.done else None
+
+    def exit(self, core, tick):
+        core.engage()                      # restart the MPC force ramp from the landing pose
+
+    def apply(self, core, cmd):
+        core.hop.apply(cmd, core.lc, core.state)
 
 def make_modes():
-    return {m.mode: m for m in (StandMode(), StartMode(), WalkMode())}
+    return {m.mode: m for m in (StandMode(), StartMode(), WalkMode(), JumpMode())}

@@ -7,7 +7,7 @@ from ..util.math import slew
 
 @dataclass
 class BodyCommandConfig:
-    z_range_m: Tuple[float, float] = (0.10, 0.30)
+    z_range_m: Tuple[float, float] = (0.15, 0.30)
     z_rate_mps: float = 0.2
     attitude_rate_rps: float = 0.2
     attitude_limit_rad: float = 0.5

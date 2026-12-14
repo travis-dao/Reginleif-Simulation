@@ -77,6 +77,9 @@ def build():
 def sim():
     model, data, body_id, core, lc, imu = build()
 
+    ld = slice(6, model.nv)      # assumes base_link has a freejoint first; adjust if not
+    model.dof_damping[ld] = 0.05      # TEMPORARY, joints are overdamped right now
+
     state_visualizer = StateVisualizer()
     input_controller = InputController()
     logger = Logger()
@@ -85,9 +88,12 @@ def sim():
     z0 = 0.0
     t_ready = None
     t_walk = None          # time the walk command was issued
+    t_hop = None
     walk_stopped = False
     prev_mode = core.mode
     fault_reported = False
+    hop_log = []
+    push_dbg = []
 
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
@@ -123,17 +129,43 @@ def sim():
                     if lc.cmd.force_ramp >= 1.0:
                         if t_ready is None:
                             t_ready = data.time
-                        if t_walk is None and data.time - t_ready > WALK_DELAY_S:
-                            core.set_velocity(WALK_VEL, 0.1)      # STAND -> PUSH -> WALK
-                            t_walk = data.time
-                            print(f"t={data.time:.2f} walk command {WALK_VEL}")
-                        elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
-                            core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
-                            walk_stopped = True
-                            print(f"t={data.time:.2f} stop command")
+                    #     if t_walk is None and data.time - t_ready > WALK_DELAY_S:
+                    #         core.set_velocity(WALK_VEL, 0.1)      # STAND -> PUSH -> WALK
+                    #         t_walk = data.time
+                    #         print(f"t={data.time:.2f} walk command {WALK_VEL}")
+                    #     elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
+                    #         core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
+                    #         walk_stopped = True
+                    #         print(f"t={data.time:.2f} stop command")
+                    if t_hop is None and lc.cmd.force_ramp >= 1.0 and data.time - t_ready > 1.0:
+                        print(f"requesting hop")
+                        core.request_hop(1.6)
+                        t_hop = data.time
+
+                    # if core.hop.phase == 1:
+                    #     print(f"max torque={lc.last_tau_raw.max()}")
 
                     core.sense(data)                         # measured foot contact -> touchdown gate
                     core.update(dt)
+
+                    if core.mode.name == "JUMP":
+                        hop_log.append((data.time, data.subtree_com[body_id][2], data.xpos[body_id][2],
+                                        float(core.touchdown.force_n.sum()), core.hop.phase.name))
+                        if core.hop.phase.name == "PUSH":
+                            push_dbg.append((np.abs(lc.last_tau).max(), np.abs(data.qfrc_actuator[ld]).max(),
+                                            np.abs(data.qfrc_passive[ld]).max()))
+                    elif hop_log:                                   # first tick back in STAND: report once
+                        a = np.array([(zc, zb, fn) for _, zc, zb, fn, _ in hop_log])
+                        ph = np.array([p for *_, p in hop_log])
+                        push, fl = ph == "PUSH", ph == "FLIGHT"
+                        if push.any():
+                            print(f"  truth: push normal force mean {a[push,2].mean():.0f} N, peak {a[push,2].max():.0f} N "
+                                f"(commanded {core.hop.f_total:.0f} N)")
+                            print(f"  truth: push peaks [last_tau, qfrc_actuator, qfrc_passive] = {np.round(np.max(push_dbg, axis=0), 2)}")
+                        if fl.any():
+                            print(f"  truth: apex above takeoff: CoM {a[fl,0].max() - a[fl,0][0]:.3f} m, "
+                                f"trunk {a[fl,1].max() - a[fl,1][0]:.3f} m")
+                        hop_log.clear(); push_dbg.clear()
 
                     if core.mode != prev_mode:
                         print(f"t={data.time:.2f} mode {prev_mode.name} -> {core.mode.name}")

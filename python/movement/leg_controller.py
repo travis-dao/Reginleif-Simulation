@@ -29,6 +29,11 @@ class LegCommand:
     # velocity, and damping is taken about that sweep. None when not walking.
     walk_ref: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
+    # jumping params
+    foot_body_des: Optional[np.ndarray] = None            # (4,3) CoM-relative body-frame foot targets; overrides stance/swing law
+    foot_body_gain: Tuple[float, float] = (250.0, 5.0)    # (kp, kd) for the above
+    hold_gain_scale: Tuple[float, float] = (1.0, 1.0)     # (kp, kd) multipliers on the hold law
+
 
 class LegController:
     """Stance legs (set by the ContactScheduler):
@@ -73,12 +78,14 @@ class LegController:
         return [bool(f) for f in self.cmd.stance]
 
     def foot_pos_body_m(self) -> List[Vec3]:
-        return np.array([vec3_to_np(leg_to_body_frame(i, self._foot_lf[i]), MM_TO_M) - self.c_body_m for i in range(4)])
+        return np.array([vec3_to_np(leg_to_body_frame(i, self._foot_lf[i]), scale=MM_TO_M) - self.c_body_m for i in range(4)])
     
 
     def nominal_foot_body_m(self, i: int) -> np.ndarray:
         """Level-body nominal foot position, CoM-relative, body axes [m], at the commanded height."""
-        return vec3_to_np(leg_to_body_frame(i, Offset.neutral_foot_pos_lf[i]), MM_TO_M) - self.c_body_m + np.array([self.nom_offset_xy[i, 0], self.nom_offset_xy[i, 1], self.z_neutral_m - self.cmd.z_des_m])
+        return vec3_to_np(
+            leg_to_body_frame(i, Offset.neutral_foot_pos_lf[i]), scale=MM_TO_M) \
+            - self.c_body_m + np.array([self.nom_offset_xy[i, 0], self.nom_offset_xy[i, 1], self.z_neutral_m - self.cmd.z_des_m])
 
     # --------------------------- update ---------------------------
     def update(self, dt_s: float, state: State | None = None, cmd: LegCommand | None = None) -> None:
@@ -103,11 +110,16 @@ class LegController:
     # --------------------------- torque ---------------------------
     def _leg_torque(self, i: int, q: Theta3, qd: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         J = FK.jacobian_servo(i, q, BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM) * MM_TO_M
-        p = vec3_to_np(leg_to_body_frame(i, self._foot_lf[i]), MM_TO_M) - self.c_body_m
+        p = vec3_to_np(leg_to_body_frame(i, self._foot_lf[i]), scale=MM_TO_M) - self.c_body_m
         v = J @ qd
 
-        F = self._stance_force(i, p, v, R_bw) if self.cmd.stance[i] else self._swing_force(i, p, v, R_bw)
-
+        if self.cmd.foot_body_des is not None:          # jumping
+            kp, kd = self.cmd.foot_body_gain
+            F = kp * (self.cmd.foot_body_des[i] - p) - kd * v
+        elif self.cmd.stance[i]:                        # stance
+            F = self._stance_force(i, p, v, R_bw)
+        else:                                           # swing
+            F = self._swing_force(i, p, v, R_bw)
         tau = J.T @ F - self.kd_joint * qd
         if self.gravity_comp:
             tau = tau + self.driver.get_bias(i)
@@ -117,6 +129,7 @@ class LegController:
     def _stance_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         s, c = self._state, self.cmd
         ramp = c.force_ramp
+        kd = self.kd_hold
 
         # feed-forward: leg pushes the ground with -f (static weight share fades into the MPC force)
         f_static = np.array([0.0, 0.0, self.mass_kg * G / max(1, int(c.stance.sum()))])
@@ -127,7 +140,8 @@ class LegController:
             d = self.nominal_foot_body_m(i) - rot_from_rpy(np.array([0.0, 0.0, s.yaw])).T @ np.array([*c.com_shift_w, 0.0])
             p_des = rot_from_rpy(np.array([c.roll_des, c.pitch_des, 0.0])).T @ d
             v_des = np.zeros(3)
-            kp = np.full(3, self.kp_hold * (1.0 - ramp))
+            kp = np.full(3, self.kp_hold * (1.0 - ramp) * c.hold_gain_scale[0])
+            kd = self.kd_hold * c.hold_gain_scale[1]
             lim = np.inf
         else:
             # walk: pose impedance about the reference body pose; foot sweeps back at the reference velocity
@@ -140,7 +154,7 @@ class LegController:
             lim = self.walk_err_max_m
 
         e = np.clip(p_des - p, -lim, lim)
-        return F_ff + kp * e + self.kd_hold * (v_des - v)
+        return F_ff + kp * e + kd * (v_des - v)
 
     def _swing_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         """Cartesian PD in the body frame toward the world-frame swing reference.
