@@ -12,6 +12,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from ..util.const import G
+from ..util.actuator_config import MAX_TORQUE
 
 
 class HopPhase(IntEnum):
@@ -28,9 +29,9 @@ class HopConfig:
     z_min_m: float = 0.08             # lowest crouch height the legs can reach (leg-limited, NOT BodyCommand.z_range)
     extension_m: float = 0.035        # extra leg travel above standing height available to the push
     handoff_s: float = 0.15           # MPC force -> static weight share at the start of the crouch
-    crouch_settle_s: float = 0.3      # hold the crouch this long (and nearly still) before pushing
+    crouch_settle_s: float = 0.25      # hold the crouch this long (and nearly still) before pushing
     crouch_timeout_s: float = 1.5
-    push_max_s: float = 0.2
+    push_max_s: float = 0.15
     flight_timeout_s: float = 0.5     # abort flight to LAND after this (also the fallback if there is no contact sensor)
     flight_gain: Tuple[float, float] = (250.0, 5.0)   # (kp N/m, kd N s/m), body-frame foot PD
     min_flight_s: float = 0.05
@@ -63,7 +64,7 @@ class HopController:
         self.h_stand = 0.0
         self._h = 0.0
         self._vz = 0.0
-        self._tau_peak, self._n_clip, self._n_push, self._tau_lim = 0.0, 0, 0, 6.0
+        self._tau_peak, self._n_clip, self._n_push, self._tau_lim = 0.0, 0, 0, MAX_TORQUE
         self.f_h_world = np.zeros(2)
 
     @property
@@ -161,11 +162,13 @@ class HopController:
         cmd.walk_ref = None
         cmd.foot_body_des = None
         cmd.hold_gain_scale = (1.0, 1.0)
+        cmd.joint_damp_scale = 1.0              # at the top, next to hold_gain_scale reset
 
         if self.phase == HopPhase.CROUCH:
             cmd.stance = np.ones(4, dtype=bool)
             ramp = max(0.0, 1.0 - self.t / c.handoff_s) if c.handoff_s > 0 else 0.0
             cmd.force_ramp = min(cmd.force_ramp, ramp)
+            cmd.joint_damp_scale = 0.00              # or ~0.1
 
         elif self.phase == HopPhase.PUSH:
             cmd.stance = np.ones(4, dtype=bool)
@@ -177,6 +180,7 @@ class HopController:
             self._n_clip += int(raw >= lc.tau_max_nm)
             self._n_push += 1
             cmd.hold_gain_scale = (1.0, 0.0)           # no damping against the push
+            cmd.joint_damp_scale = 0.0              # or ~0.1
 
         elif self.phase == HopPhase.FLIGHT:
             airborne = self._left_ground
@@ -189,12 +193,14 @@ class HopController:
                 tuck = -0.005                  # standing pose, a hair extended, ready for touchdown
             cmd.foot_body_des = np.array([lc.nominal_foot_body_m(i) + np.array([0.0, 0.0, tuck]) for i in range(4)])
             cmd.foot_body_gain = c.flight_gain
+            cmd.joint_damp_scale = 1.0
 
         elif self.phase in (HopPhase.LAND, HopPhase.DONE):
             cmd.stance = np.ones(4, dtype=bool)
             cmd.force_ramp = 0.0
             cmd.f_world = np.zeros((4, 3))
             cmd.hold_gain_scale = c.land_gain_scale
+            cmd.joint_damp_scale = 1.0
 
     def _push_forces(self, s) -> np.ndarray:
         c = self.cfg

@@ -7,6 +7,7 @@ from .util.frame import leg_to_body_frame, rot_from_rpy, vec3_to_np
 from .util.leg_config import *
 from .util.kinematics import FK, LegDriver
 from .util.const import *
+from .util.actuator_config import MAX_TORQUE
 from .mpc.mpc import State
 
 def _z4(): return np.zeros((4, 3))
@@ -33,6 +34,9 @@ class LegCommand:
     foot_body_des: Optional[np.ndarray] = None            # (4,3) CoM-relative body-frame foot targets; overrides stance/swing law
     foot_body_gain: Tuple[float, float] = (250.0, 5.0)    # (kp, kd) for the above
     hold_gain_scale: Tuple[float, float] = (1.0, 1.0)     # (kp, kd) multipliers on the hold law
+
+    joint_damp_scale: float = 1.0      # multiplier on kd_joint (jump phases lower it)
+
 
 
 class LegController:
@@ -62,8 +66,10 @@ class LegController:
         self.kp_walk = 300.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
         self.kp_walk_z = 400.0               # N/m   walking stance z: legs hold the reference height / attitude
         self.walk_err_max_m = 0.05           # per-axis clamp on the walking-stance position error
-        self.kd_joint = 0.05                 # Nm s/rad
-        self.tau_max_nm = 6.0
+        self.kd_joint = 0.6                 # walk/stand value; tune until body no longer oscillating
+        self._damp_scale = 1.0               # slewed copy
+        self.damp_slew_per_s = 20.0          # avoid torque steps at mode switches
+        self.tau_max_nm = MAX_TORQUE                # should match motor max torque
         self.gravity_comp = True             # data.qfrc_bias (sim only; model it on hardware)
 
         self._state = State()
@@ -88,7 +94,7 @@ class LegController:
             - self.c_body_m + np.array([self.nom_offset_xy[i, 0], self.nom_offset_xy[i, 1], self.z_neutral_m - self.cmd.z_des_m])
 
     # --------------------------- update ---------------------------
-    def update(self, dt_s: float, state: State | None = None, cmd: LegCommand | None = None) -> None:
+    def update(self, dt_s: float, state: State = None, cmd: LegCommand = None) -> None:
         """Call EVERY control tick, after the estimator update."""
         if state is not None:
             self._state = state
@@ -97,6 +103,10 @@ class LegController:
 
         s = self._state
         R_bw = rot_from_rpy(np.array([s.roll, s.pitch, s.yaw]))
+
+        target = self.cmd.joint_damp_scale
+        step = self.damp_slew_per_s * dt_s
+        self._damp_scale += float(np.clip(target - self._damp_scale, -step, step))
 
         for i in range(4):
             q = self.driver.get_angles(i)
@@ -120,7 +130,7 @@ class LegController:
             F = self._stance_force(i, p, v, R_bw)
         else:                                           # swing
             F = self._swing_force(i, p, v, R_bw)
-        tau = J.T @ F - self.kd_joint * qd
+        tau = J.T @ F - self.kd_joint * self._damp_scale * qd
         if self.gravity_comp:
             tau = tau + self.driver.get_bias(i)
         self.last_tau_raw[i] = tau

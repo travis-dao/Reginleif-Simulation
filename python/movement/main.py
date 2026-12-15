@@ -44,6 +44,7 @@ def build():
 
     body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
     mass = float(model.body_subtreemass[body_id])
+    print(f"mass={mass}")
 
     mpc = MPC(MPCConfig(
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
@@ -78,7 +79,6 @@ def sim():
     model, data, body_id, core, lc, imu = build()
 
     ld = slice(6, model.nv)      # assumes base_link has a freejoint first; adjust if not
-    model.dof_damping[ld] = 0.05      # TEMPORARY, joints are overdamped right now
 
     state_visualizer = StateVisualizer()
     input_controller = InputController()
@@ -111,6 +111,7 @@ def sim():
                     state=core.state,
                     z_des=core.body_cmd.z_ref,
                     f_world=core.mpc_runner._f_world,
+                    joint_damp=lc._damp_scale
                 )
 
                 # Engage MPC once the robot has settled.
@@ -129,18 +130,18 @@ def sim():
                     if lc.cmd.force_ramp >= 1.0:
                         if t_ready is None:
                             t_ready = data.time
-                    #     if t_walk is None and data.time - t_ready > WALK_DELAY_S:
-                    #         core.set_velocity(WALK_VEL, 0.1)      # STAND -> PUSH -> WALK
-                    #         t_walk = data.time
-                    #         print(f"t={data.time:.2f} walk command {WALK_VEL}")
-                    #     elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
-                    #         core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
-                    #         walk_stopped = True
-                    #         print(f"t={data.time:.2f} stop command")
+                        # if t_walk is None and data.time - t_ready > WALK_DELAY_S:
+                        #     core.set_velocity(WALK_VEL, 0.1)      # STAND -> PUSH -> WALK
+                        #     t_walk = data.time
+                        #     print(f"t={data.time:.2f} walk command {WALK_VEL}")
+                        # elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
+                        #     core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
+                        #     walk_stopped = True
+                        #     print(f"t={data.time:.2f} stop command")
                     if t_hop is None and lc.cmd.force_ramp >= 1.0 and data.time - t_ready > 1.0:
                         print(f"requesting hop")
                         dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
-                        core.request_hop(1.4, push_xy=50.0 * dir)
+                        core.request_hop(1.6, push_xy=150.0 * dir)
                         t_hop = data.time
 
                     # if core.hop.phase == 1:
@@ -153,7 +154,7 @@ def sim():
                         hop_log.append((data.time, data.subtree_com[body_id][2], data.xpos[body_id][2],
                                         float(core.touchdown.force_n.sum()), core.hop.phase.name))
                         if core.hop.phase.name == "PUSH":
-                            push_dbg.append((np.abs(lc.last_tau).max(), np.abs(data.qfrc_actuator[ld]).max(),
+                            push_dbg.append((np.abs(lc.last_tau_raw).max(), np.abs(lc.last_tau).max(), np.abs(data.qfrc_actuator[ld]).max(),
                                             np.abs(data.qfrc_passive[ld]).max()))
                     elif hop_log:                                   # first tick back in STAND: report once
                         a = np.array([(zc, zb, fn) for _, zc, zb, fn, _ in hop_log])
@@ -162,7 +163,7 @@ def sim():
                         if push.any():
                             print(f"  truth: push normal force mean {a[push,2].mean():.0f} N, peak {a[push,2].max():.0f} N "
                                 f"(commanded {core.hop.f_total:.0f} N)")
-                            print(f"  truth: push peaks [last_tau, qfrc_actuator, qfrc_passive] = {np.round(np.max(push_dbg, axis=0), 2)}")
+                            print(f"  truth: push peaks [last_tau_raw, last_tau, qfrc_actuator, qfrc_passive] = {np.round(np.max(push_dbg, axis=0), 2)}")
                         if fl.any():
                             print(f"  truth: apex above takeoff: CoM {a[fl,0].max() - a[fl,0][0]:.3f} m, "
                                 f"trunk {a[fl,1].max() - a[fl,1][0]:.3f} m")
@@ -189,7 +190,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep if core.mode.name != "JUMP" else sleep * 5)
+                    time.sleep(sleep if core.mode.name != "JUMP" else sleep * 1)
     finally:
         state_visualizer.close()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

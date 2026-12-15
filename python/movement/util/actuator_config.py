@@ -1,0 +1,1 @@
+MAX_TORQUE = 17.0

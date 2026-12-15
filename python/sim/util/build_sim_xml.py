@@ -149,7 +149,7 @@ def add_blue_skybox(root):
         width="512", height="3072",
     )
 
-def build_sim_xml(src: str, dst: str, damping: float = 0.5, start_height: float | None = None):
+def build_sim_xml(src: str, dst: str, damping: float = 0.0, start_height: float | None = None):
     """Remap the full XML model and configure the simulation."""
     tree = ET.parse(src)
     root = tree.getroot()

@@ -5,54 +5,54 @@ actuator_checks:
       anchor: null
       category: null
       designed_from: torque_speed
-      gear_ratio: 9.0
+      gear_ratio: 7.75
       gear_source: declared
-      effort_Nm: 6.0
+      effort_Nm: 14.0
       velocity_rad_s: 45.0
-      mass_kg: 0.215287
-      radius_m: 0.028812
-      length_m: 0.03883
-      volume_cm3: 101.27
-      aspect_LD: 0.6738
+      mass_kg: 0.378586
+      radius_m: 0.036968
+      length_m: 0.043752
+      volume_cm3: 187.85
+      aspect_LD: 0.5918
       aspect_source: population_fit
-      density_kg_m3: 2125.94
-      rotor_inertia_kgm2: 1.8711753e-05
+      density_kg_m3: 2015.36
+      rotor_inertia_kgm2: 5.0714116e-05
       rotor_inertia_from: areal(k*r^4)
-      armature_kgm2: 0.001515652
-      torque_density_Nm_per_kg: 27.9
-      power_density_W_per_kg: 313.5
-      peak_power_W: 67.5
+      armature_kgm2: 0.003046017
+      torque_density_Nm_per_kg: 37.0
+      power_density_W_per_kg: 416.0
+      peak_power_W: 157.5
       frontier_tau_max_Nm: 128.2
       overridden_by_law: []
   errors: []
   warnings:
   - "fl_upper_leg_link_link: to weigh its 0.139 kg share of the thigh trend inside\
-    \ the actuators it joins, the member's density is 1597 kg/m\xB3 against the class's\
+    \ the actuators it joins, the member's density is 1617 kg/m\xB3 against the class's\
     \ 345"
   - "fl_yaw_link_link: to weigh its 0.162 kg share of the hip_link trend inside the\
-    \ actuators it joins, the member's density is 4995 kg/m\xB3 against the class's\
+    \ actuators it joins, the member's density is 9735 kg/m\xB3 against the class's\
     \ 676"
   - "fr_upper_leg_link_link: to weigh its 0.139 kg share of the thigh trend inside\
-    \ the actuators it joins, the member's density is 1597 kg/m\xB3 against the class's\
+    \ the actuators it joins, the member's density is 1617 kg/m\xB3 against the class's\
     \ 345"
   - "fr_yaw_link_link: to weigh its 0.162 kg share of the hip_link trend inside the\
-    \ actuators it joins, the member's density is 4995 kg/m\xB3 against the class's\
+    \ actuators it joins, the member's density is 9735 kg/m\xB3 against the class's\
     \ 676"
   - "rl_upper_leg_link_link: to weigh its 0.139 kg share of the thigh trend inside\
-    \ the actuators it joins, the member's density is 1597 kg/m\xB3 against the class's\
+    \ the actuators it joins, the member's density is 1617 kg/m\xB3 against the class's\
     \ 345"
   - "rl_yaw_link_link: to weigh its 0.162 kg share of the hip_link trend inside the\
-    \ actuators it joins, the member's density is 4995 kg/m\xB3 against the class's\
+    \ actuators it joins, the member's density is 9735 kg/m\xB3 against the class's\
     \ 676"
   - "rr_upper_leg_link_link: to weigh its 0.139 kg share of the thigh trend inside\
-    \ the actuators it joins, the member's density is 1597 kg/m\xB3 against the class's\
+    \ the actuators it joins, the member's density is 1617 kg/m\xB3 against the class's\
     \ 345"
   - "rr_yaw_link_link: to weigh its 0.162 kg share of the hip_link trend inside the\
-    \ actuators it joins, the member's density is 4995 kg/m\xB3 against the class's\
+    \ actuators it joins, the member's density is 9735 kg/m\xB3 against the class's\
     \ 676"
-  - "295 cm3 of actuator is drawn inside the root mesh, so 0.19 kg is charged both\
-    \ at the trunk's density and at the motor trend's \u2014 16% of the trunk, worst\
-    \ fl_yaw_motor_link_motor at 74% buried."
+  - "505 cm3 of actuator is drawn inside the root mesh, so 0.32 kg is charged both\
+    \ at the trunk's density and at the motor trend's \u2014 26% of the trunk, worst\
+    \ fl_yaw_motor_link_motor at 68% buried."
 segment_densities:
   population: quadruped
   derived:
@@ -85,18 +85,18 @@ segment_densities:
       declared: 150.0
       volume_convention:
         measured_rho_kg_m3: 653.52
-        mesh_volume_m3: 0.001796
-        inertia_box_volume_m3: 0.001732
-        shape_factor: 0.9643
-        applied_rho_kg_m3: 630.19
+        mesh_volume_m3: 0.001951
+        inertia_box_volume_m3: 0.001877
+        shape_factor: 0.9624
+        applied_rho_kg_m3: 628.95
         why: the measured density is mass / inertia-equivalent-box volume; the emitted
           geom is charged on MESH volume, so the ratio is applied to keep the mass
           the measurement implies
   warnings: []
 actuator_mass_audit:
   n_joints: 16
-  charged_by_motor_law_kg: 3.4446
-  emitted_motor_geom_kg: 3.4446
+  charged_by_motor_law_kg: 6.0574
+  emitted_motor_geom_kg: 6.0574
   emitted_over_charged: 1.0
 actuator_packing:
   n_actuator_geoms: 16
@@ -110,45 +110,45 @@ actuator_packing:
   pairs: []
   neutral_pose_pairs: []
 actuator_in_structure:
-  mesh_volume_cm3: 1795.9
-  inside_cm3: 294.9
-  double_charged_kg: 0.1859
+  mesh_volume_cm3: 1950.8
+  inside_cm3: 505.0
+  double_charged_kg: 0.3176
   actuators:
   - geom: fl_yaw_motor_link_motor
-    inside_frac: 0.7374
+    inside_frac: 0.6837
     drives: hip_yaw
-    inside_cm3: 74.7
+    inside_cm3: 128.4
   - geom: fr_yaw_motor_link_motor
-    inside_frac: 0.72
+    inside_frac: 0.6629
     drives: hip_yaw
-    inside_cm3: 72.9
+    inside_cm3: 124.5
   - geom: rl_yaw_motor_link_motor
-    inside_frac: 0.7282
+    inside_frac: 0.6685
     drives: hip_yaw
-    inside_cm3: 73.7
+    inside_cm3: 125.6
   - geom: rr_yaw_motor_link_motor
-    inside_frac: 0.7269
+    inside_frac: 0.6733
     drives: hip_yaw
-    inside_cm3: 73.6
+    inside_cm3: 126.5
 mass_kg:
-  foot: 0.0295
+  foot: 0.0354
   link: 1.9581
-  motor: 3.4446
-  torso: 1.1318
-total_mass_kg: 6.564
+  motor: 6.0574
+  torso: 1.2269
+total_mass_kg: 9.2778
 mass_composition_check:
   reference_population: quadruped
   size_metric: leg_length_m
-  total_mass_kg: 6.563950609506202
+  total_mass_kg: 9.277784383486615
   by_role_kg:
-    torso: 1.1317657622134707
-    motor: 3.444594784388199
-    link: 1.9581073612478122
-    foot: 0.029482701656720397
+    torso: 1.2269299347312315
+    motor: 6.057372395007818
+    link: 1.9581073612478117
+    foot: 0.035374692499753474
   checks:
   - quantity: actuator_mass_fraction
-    value: 0.5248
-    status: ok
+    value: 0.6529
+    status: outside_measured_range
     median: 0.448
     p10: 0.28167
     p90: 0.59224
@@ -157,7 +157,7 @@ mass_composition_check:
     n: 20
     unit: ''
   - quantity: trunk_mass_fraction
-    value: 0.1724
+    value: 0.1322
     status: outside_measured_range
     median: 0.46782
     p10: 0.42428
@@ -167,7 +167,7 @@ mass_composition_check:
     n: 20
     unit: ''
   - quantity: total_mass_vs_size_kg
-    value: 6.564
+    value: 9.278
     status: ok
     predicted: 7.939
     lo_2sigma: 4.644
@@ -194,58 +194,58 @@ link_render:
     \ anyway"
   links:
     fl_lower_leg_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.010872
+      r_structural_m: 0.021876
+      r_drawn_m: 0.012251
       length_m: 0.195
     fl_upper_leg_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.01359
+      r_structural_m: 0.021876
+      r_drawn_m: 0.015313
       length_m: 0.121
     fl_yaw_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.01359
+      r_structural_m: 0.021876
+      r_drawn_m: 0.015313
       length_m: 0.075
     fr_lower_leg_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.010872
+      r_structural_m: 0.021876
+      r_drawn_m: 0.012251
       length_m: 0.195
     fr_upper_leg_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.01359
+      r_structural_m: 0.021876
+      r_drawn_m: 0.015313
       length_m: 0.121
     fr_yaw_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.01359
+      r_structural_m: 0.021876
+      r_drawn_m: 0.015313
       length_m: 0.075
     rl_lower_leg_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.010872
+      r_structural_m: 0.021876
+      r_drawn_m: 0.012251
       length_m: 0.195
     rl_upper_leg_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.01359
+      r_structural_m: 0.021876
+      r_drawn_m: 0.015313
       length_m: 0.121
     rl_yaw_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.01359
+      r_structural_m: 0.021876
+      r_drawn_m: 0.015313
       length_m: 0.075
     rr_lower_leg_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.010872
+      r_structural_m: 0.021876
+      r_drawn_m: 0.012251
       length_m: 0.195
     rr_upper_leg_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.01359
+      r_structural_m: 0.021876
+      r_drawn_m: 0.015313
       length_m: 0.121
     rr_yaw_link_link:
-      r_structural_m: 0.019415
-      r_drawn_m: 0.01359
+      r_structural_m: 0.021876
+      r_drawn_m: 0.015313
       length_m: 0.075
 link_inset:
   n_links_inset: 12
   removed_fraction_of_length:
-  - 0.2442
-  - 0.635
+  - 0.3279
+  - 0.8525
   rule: "a structural link stops at its actuator housing face plus a bolt flange,\
     \ rather than running to the joint centre through the motor \u2014 see core/tree_ops.py:link_span"
   penetration_m: 0.005
@@ -256,64 +256,64 @@ link_inset:
   links:
     fl_lower_leg_link_link:
       joint_to_joint_m: 0.195
-      structural_m: 0.147376
-      removed_m: 0.047624
-      removed_frac: 0.2442
+      structural_m: 0.131063
+      removed_m: 0.063937
+      removed_frac: 0.3279
     fl_upper_leg_link_link:
       joint_to_joint_m: 0.121
-      structural_m: 0.073376
-      removed_m: 0.047624
-      removed_frac: 0.3936
+      structural_m: 0.057063
+      removed_m: 0.063937
+      removed_frac: 0.5284
     fl_yaw_link_link:
       joint_to_joint_m: 0.075
-      structural_m: 0.027376
-      removed_m: 0.047624
-      removed_frac: 0.635
+      structural_m: 0.011063
+      removed_m: 0.063937
+      removed_frac: 0.8525
     fr_lower_leg_link_link:
       joint_to_joint_m: 0.195
-      structural_m: 0.147376
-      removed_m: 0.047624
-      removed_frac: 0.2442
+      structural_m: 0.131063
+      removed_m: 0.063937
+      removed_frac: 0.3279
     fr_upper_leg_link_link:
       joint_to_joint_m: 0.121
-      structural_m: 0.073376
-      removed_m: 0.047624
-      removed_frac: 0.3936
+      structural_m: 0.057063
+      removed_m: 0.063937
+      removed_frac: 0.5284
     fr_yaw_link_link:
       joint_to_joint_m: 0.075
-      structural_m: 0.027376
-      removed_m: 0.047624
-      removed_frac: 0.635
+      structural_m: 0.011063
+      removed_m: 0.063937
+      removed_frac: 0.8525
     rl_lower_leg_link_link:
       joint_to_joint_m: 0.195
-      structural_m: 0.147376
-      removed_m: 0.047624
-      removed_frac: 0.2442
+      structural_m: 0.131063
+      removed_m: 0.063937
+      removed_frac: 0.3279
     rl_upper_leg_link_link:
       joint_to_joint_m: 0.121
-      structural_m: 0.073376
-      removed_m: 0.047624
-      removed_frac: 0.3936
+      structural_m: 0.057063
+      removed_m: 0.063937
+      removed_frac: 0.5284
     rl_yaw_link_link:
       joint_to_joint_m: 0.075
-      structural_m: 0.027376
-      removed_m: 0.047624
-      removed_frac: 0.635
+      structural_m: 0.011063
+      removed_m: 0.063937
+      removed_frac: 0.8525
     rr_lower_leg_link_link:
       joint_to_joint_m: 0.195
-      structural_m: 0.147376
-      removed_m: 0.047624
-      removed_frac: 0.2442
+      structural_m: 0.131063
+      removed_m: 0.063937
+      removed_frac: 0.3279
     rr_upper_leg_link_link:
       joint_to_joint_m: 0.121
-      structural_m: 0.073376
-      removed_m: 0.047624
-      removed_frac: 0.3936
+      structural_m: 0.057063
+      removed_m: 0.063937
+      removed_frac: 0.5284
     rr_yaw_link_link:
       joint_to_joint_m: 0.075
-      structural_m: 0.027376
-      removed_m: 0.047624
-      removed_frac: 0.635
+      structural_m: 0.011063
+      removed_m: 0.063937
+      removed_frac: 0.8525
 structural_links:
   fl_lower_leg_link_link:
     class: shank
@@ -324,11 +324,11 @@ structural_links:
     lambda_kg_per_m: 0.9685
     target_kg: 0.1889
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.147376
+    structural_length_m: 0.131063
     class_density_kg_m3: 644.16
-    density_kg_m3: 1082.11
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 958.39
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1889
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -341,11 +341,11 @@ structural_links:
     lambda_kg_per_m: 1.1467
     target_kg: 0.1388
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.073376
+    structural_length_m: 0.057063
     class_density_kg_m3: 345.04
-    density_kg_m3: 1596.86
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 1617.28
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1388
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -358,11 +358,11 @@ structural_links:
     lambda_kg_per_m: 2.159
     target_kg: 0.1619
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.027376
+    structural_length_m: 0.011063
     class_density_kg_m3: 676.28
-    density_kg_m3: 4994.89
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 9734.8
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1619
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -375,11 +375,11 @@ structural_links:
     lambda_kg_per_m: 0.9685
     target_kg: 0.1889
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.147376
+    structural_length_m: 0.131063
     class_density_kg_m3: 644.16
-    density_kg_m3: 1082.11
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 958.39
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1889
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -392,11 +392,11 @@ structural_links:
     lambda_kg_per_m: 1.1467
     target_kg: 0.1388
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.073376
+    structural_length_m: 0.057063
     class_density_kg_m3: 345.04
-    density_kg_m3: 1596.86
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 1617.28
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1388
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -409,11 +409,11 @@ structural_links:
     lambda_kg_per_m: 2.159
     target_kg: 0.1619
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.027376
+    structural_length_m: 0.011063
     class_density_kg_m3: 676.28
-    density_kg_m3: 4994.89
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 9734.8
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1619
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -426,11 +426,11 @@ structural_links:
     lambda_kg_per_m: 0.9685
     target_kg: 0.1889
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.147376
+    structural_length_m: 0.131063
     class_density_kg_m3: 644.16
-    density_kg_m3: 1082.11
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 958.39
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1889
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -443,11 +443,11 @@ structural_links:
     lambda_kg_per_m: 1.1467
     target_kg: 0.1388
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.073376
+    structural_length_m: 0.057063
     class_density_kg_m3: 345.04
-    density_kg_m3: 1596.86
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 1617.28
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1388
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -460,11 +460,11 @@ structural_links:
     lambda_kg_per_m: 2.159
     target_kg: 0.1619
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.027376
+    structural_length_m: 0.011063
     class_density_kg_m3: 676.28
-    density_kg_m3: 4994.89
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 9734.8
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1619
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -477,11 +477,11 @@ structural_links:
     lambda_kg_per_m: 0.9685
     target_kg: 0.1889
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.147376
+    structural_length_m: 0.131063
     class_density_kg_m3: 644.16
-    density_kg_m3: 1082.11
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 958.39
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1889
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -494,11 +494,11 @@ structural_links:
     lambda_kg_per_m: 1.1467
     target_kg: 0.1388
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.073376
+    structural_length_m: 0.057063
     class_density_kg_m3: 345.04
-    density_kg_m3: 1596.86
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 1617.28
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1388
     density_raised_at_cap: true
     floored_at_5pct: false
@@ -511,48 +511,50 @@ structural_links:
     lambda_kg_per_m: 2.159
     target_kg: 0.1619
     fixed_in_segment_kg: 0.0
-    structural_length_m: 0.027376
+    structural_length_m: 0.011063
     class_density_kg_m3: 676.28
-    density_kg_m3: 4994.89
-    r_m: 0.019415
-    r_cap_m: 0.019415
+    density_kg_m3: 9734.8
+    r_m: 0.021876
+    r_cap_m: 0.021876
     emitted_member_kg: 0.1619
     density_raised_at_cap: true
     floored_at_5pct: false
 foot_render: null
 xml_roundtrip:
-  written_mass_kg: 6.563939
-  in_memory_mass_kg: 6.563951
-  relative_drift: 1.81e-06
+  written_mass_kg: 9.277778
+  in_memory_mass_kg: 9.277784
+  relative_drift: 6.55e-07
   note: MuJoCo writes 6 significant figures; this is the cost of that rounding, not
     a modelling difference
 warnings:
 - "fl_upper_leg_link_link: to weigh its 0.139 kg share of the thigh trend inside the\
-  \ actuators it joins, the member's density is 1597 kg/m\xB3 against the class's\
+  \ actuators it joins, the member's density is 1617 kg/m\xB3 against the class's\
   \ 345"
 - "fl_yaw_link_link: to weigh its 0.162 kg share of the hip_link trend inside the\
-  \ actuators it joins, the member's density is 4995 kg/m\xB3 against the class's\
+  \ actuators it joins, the member's density is 9735 kg/m\xB3 against the class's\
   \ 676"
 - "fr_upper_leg_link_link: to weigh its 0.139 kg share of the thigh trend inside the\
-  \ actuators it joins, the member's density is 1597 kg/m\xB3 against the class's\
+  \ actuators it joins, the member's density is 1617 kg/m\xB3 against the class's\
   \ 345"
 - "fr_yaw_link_link: to weigh its 0.162 kg share of the hip_link trend inside the\
-  \ actuators it joins, the member's density is 4995 kg/m\xB3 against the class's\
+  \ actuators it joins, the member's density is 9735 kg/m\xB3 against the class's\
   \ 676"
 - "rl_upper_leg_link_link: to weigh its 0.139 kg share of the thigh trend inside the\
-  \ actuators it joins, the member's density is 1597 kg/m\xB3 against the class's\
+  \ actuators it joins, the member's density is 1617 kg/m\xB3 against the class's\
   \ 345"
 - "rl_yaw_link_link: to weigh its 0.162 kg share of the hip_link trend inside the\
-  \ actuators it joins, the member's density is 4995 kg/m\xB3 against the class's\
+  \ actuators it joins, the member's density is 9735 kg/m\xB3 against the class's\
   \ 676"
 - "rr_upper_leg_link_link: to weigh its 0.139 kg share of the thigh trend inside the\
-  \ actuators it joins, the member's density is 1597 kg/m\xB3 against the class's\
+  \ actuators it joins, the member's density is 1617 kg/m\xB3 against the class's\
   \ 345"
 - "rr_yaw_link_link: to weigh its 0.162 kg share of the hip_link trend inside the\
-  \ actuators it joins, the member's density is 4995 kg/m\xB3 against the class's\
+  \ actuators it joins, the member's density is 9735 kg/m\xB3 against the class's\
   \ 676"
-- "295 cm3 of actuator is drawn inside the root mesh, so 0.19 kg is charged both at\
-  \ the trunk's density and at the motor trend's \u2014 16% of the trunk, worst fl_yaw_motor_link_motor\
-  \ at 74% buried."
-- trunk_mass_fraction = 0.172 is outside measured range (measured median 0.468, p10-p90
+- "505 cm3 of actuator is drawn inside the root mesh, so 0.32 kg is charged both at\
+  \ the trunk's density and at the motor trend's \u2014 26% of the trunk, worst fl_yaw_motor_link_motor\
+  \ at 68% buried."
+- actuator_mass_fraction = 0.653 is outside measured range (measured median 0.448,
+  p10-p90 0.282-0.592, n=20 quadrupeds).
+- trunk_mass_fraction = 0.132 is outside measured range (measured median 0.468, p10-p90
   0.424-0.550, n=20 quadrupeds).
