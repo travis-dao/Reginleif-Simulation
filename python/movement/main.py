@@ -189,7 +189,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
+                    time.sleep(sleep if core.mode.name != "JUMP" else sleep * 5)
     finally:
         state_visualizer.close()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

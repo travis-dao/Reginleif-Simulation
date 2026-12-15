@@ -45,7 +45,7 @@ def draw_arrow(viewer: mujoco.viewer.Handle, model: mujoco.MjModel, data: mujoco
             scene.ngeom += 1
 
     for i in range(4):
-        name = f"leg{i}_lower_leg_link_sphere"
+        name = f"leg{i}_foot_link_geom"
         foot_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, name)
 
         if foot_id == -1:

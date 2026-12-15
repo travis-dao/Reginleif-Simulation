@@ -39,7 +39,7 @@ def draw_support(
     foot_positions = []
 
     for i in grounded_feet_idx:
-        name = f"leg{i}_lower_leg_link_sphere"
+        name = f"leg{i}_foot_link_geom"
         geom_id = mujoco.mj_name2id(
             model, mujoco.mjtObj.mjOBJ_GEOM, name
         )
