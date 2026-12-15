@@ -42,6 +42,10 @@ class HopConfig:
     push_accel_g: float = 1.4         # net push acceleration in g: F_total = m g (1 + this); 1.0 -> ~2 mg
     verbose: bool = True
 
+    push_xy_heading_n: Tuple[float, float] = (0.0, 0.0)  # total horizontal push, heading frame (x fwd, y left) [N]
+    mu: float = 0.4               # keep in sync with MPCConfig.mu
+    mu_margin: float = 0.7        # use at most this fraction of the friction cone
+
 
 class HopController:
     def __init__(self, cfg: HopConfig = HopConfig()):
@@ -60,13 +64,14 @@ class HopController:
         self._h = 0.0
         self._vz = 0.0
         self._tau_peak, self._n_clip, self._n_push, self._tau_lim = 0.0, 0, 0, 6.0
+        self.f_h_world = np.zeros(2)
 
     @property
     def done(self) -> bool:
         return self.phase == HopPhase.DONE
 
     # ------------------------------------------------------------------ lifecycle
-    def begin(self, body, mass_kg: float, f_foot_max: float, foot_rel: np.ndarray, push_g: Optional[float] = None) -> None:
+    def begin(self, body, mass_kg: float, f_foot_max: float, foot_rel: np.ndarray, push_g: Optional[float] = None,  push_xy = None, yaw: float = 0.0) -> None:
         """push_g = net push acceleration in g (F_total = m g (1 + push_g)). None = config default."""
         c = self.cfg
         self.body = body
@@ -90,6 +95,10 @@ class HopController:
         body.z_cmd = target
         self._t_reached = 0.0
         self._enter(HopPhase.CROUCH)
+
+        fxy = np.array(c.push_xy_heading_n if push_xy is None else push_xy, dtype=float)
+        cy, sy = np.cos(yaw), np.sin(yaw)
+        self.f_h_world = np.array([[cy, -sy], [sy, cy]]) @ fxy   # latch heading at hop start
 
     def _enter(self, phase: HopPhase) -> None:
         if self.cfg.verbose and self.phase == HopPhase.PUSH and self._n_push:
@@ -188,20 +197,23 @@ class HopController:
             cmd.hold_gain_scale = c.land_gain_scale
 
     def _push_forces(self, s) -> np.ndarray:
-        """Ground force ON each foot: equal vertical share + differential part for roll/pitch."""
         c = self.cfg
         fz = np.full(4, self.f_total / 4.0)
+
+        # horizontal share, clamped to the friction cone
+        f = np.zeros((4, 3))
+        f[:, :2] = self.f_h_world / 4.0
+        n = np.linalg.norm(f[:, :2], axis=1)
+        f[:, :2] *= np.minimum(1.0, c.mu * c.mu_margin * fz / np.maximum(n, 1e-9))[:, None]
 
         cy, sy = np.cos(s.yaw), np.sin(s.yaw)
         Rz = np.array([[cy, -sy], [sy, cy]])
         att_err = np.array([s.roll - self.body.roll_ref, s.pitch - self.body.pitch_ref])
         w_h = Rz.T @ s.angular_vel[:2]
-        tau_w = Rz @ (-c.att_kp * att_err - c.att_kd * w_h)      # corrective torque, world xy
+        tau_w = Rz @ (-c.att_kp * att_err - c.att_kd * w_h)
 
         r = self._foot_rel
-        A = np.array([r[:, 1], -r[:, 0]])                        # torque (x, y) from vertical foot forces
-        fz = np.clip(fz + np.linalg.pinv(A) @ tau_w, 0.0, self.f_foot_max)
-
-        f = np.zeros((4, 3))
-        f[:, 2] = fz
+        tau_h = np.cross(r, f).sum(axis=0)          # torque about the CoM from the horizontal forces
+        A = np.array([r[:, 1], -r[:, 0]])
+        f[:, 2] = np.clip(fz + np.linalg.pinv(A) @ (tau_w - tau_h[:2]), 0.0, self.f_foot_max)
         return f

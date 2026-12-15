@@ -139,7 +139,8 @@ def sim():
                     #         print(f"t={data.time:.2f} stop command")
                     if t_hop is None and lc.cmd.force_ramp >= 1.0 and data.time - t_ready > 1.0:
                         print(f"requesting hop")
-                        core.request_hop(1.6)
+                        dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
+                        core.request_hop(1.4, push_xy=50.0 * dir)
                         t_hop = data.time
 
                     # if core.hop.phase == 1:
