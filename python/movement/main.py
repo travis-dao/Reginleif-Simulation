@@ -141,7 +141,7 @@ def sim():
                     if t_hop is None and lc.cmd.force_ramp >= 1.0 and data.time - t_ready > 1.0:
                         print(f"requesting hop")
                         dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
-                        core.request_hop(1.6, push_xy=150.0 * dir)
+                        core.request_hop(1.3, push_xy=150.0 * dir, yaw_torque=30.0)
                         t_hop = data.time
 
                     # if core.hop.phase == 1:

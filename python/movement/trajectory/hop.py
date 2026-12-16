@@ -33,7 +33,8 @@ class HopConfig:
     crouch_timeout_s: float = 1.5
     push_max_s: float = 0.15
     flight_timeout_s: float = 0.5     # abort flight to LAND after this (also the fallback if there is no contact sensor)
-    flight_gain: Tuple[float, float] = (250.0, 5.0)   # (kp N/m, kd N s/m), body-frame foot PD
+    flight_blend_s: float = 0.06      # time to blend feet from takeoff pose to nominal once airborne
+    flight_gain: Tuple[float, float] = (600.0, 5.0)   # (kp N/m, kd N s/m), body-frame foot PD
     min_flight_s: float = 0.05
     unload_timeout_s: float = 0.04    # feet must leave the ground within this, else abort to LAND
     land_gain_scale: Tuple[float, float] = (1.0, 6.0)  # (kp, kd) multipliers on the hold law
@@ -46,6 +47,7 @@ class HopConfig:
     push_xy_heading_n: Tuple[float, float] = (0.0, 0.0)  # total horizontal push, heading frame (x fwd, y left) [N]
     mu: float = 0.4               # keep in sync with MPCConfig.mu
     mu_margin: float = 0.7        # use at most this fraction of the friction cone
+
 
 
 class HopController:
@@ -66,13 +68,17 @@ class HopController:
         self._vz = 0.0
         self._tau_peak, self._n_clip, self._n_push, self._tau_lim = 0.0, 0, 0, MAX_TORQUE
         self.f_h_world = np.zeros(2)
+        self.tau_z = 0.0                 # NEW: feedforward yaw torque during the push [Nm]
+        self._foot_latch = None
+        self._t_air0 = 0.0
 
     @property
     def done(self) -> bool:
         return self.phase == HopPhase.DONE
 
     # ------------------------------------------------------------------ lifecycle
-    def begin(self, body, mass_kg: float, f_foot_max: float, foot_rel: np.ndarray, push_g: Optional[float] = None,  push_xy = None, yaw: float = 0.0) -> None:
+    def begin(self, body, mass_kg: float, f_foot_max: float, foot_rel: np.ndarray, 
+              push_g: Optional[float] = None,  push_xy = None, yaw: float = 0.0, yaw_torque: float = 0.0) -> None:
         """push_g = net push acceleration in g (F_total = m g (1 + push_g)). None = config default."""
         c = self.cfg
         self.body = body
@@ -100,6 +106,7 @@ class HopController:
         fxy = np.array(c.push_xy_heading_n if push_xy is None else push_xy, dtype=float)
         cy, sy = np.cos(yaw), np.sin(yaw)
         self.f_h_world = np.array([[cy, -sy], [sy, cy]]) @ fxy   # latch heading at hop start
+        self.tau_z = yaw_torque
 
     def _enter(self, phase: HopPhase) -> None:
         if self.cfg.verbose and self.phase == HopPhase.PUSH and self._n_push:
@@ -109,6 +116,7 @@ class HopController:
             self._tau_peak, self._n_clip, self._n_push = 0.0, 0, 0
         if self.cfg.verbose:
             print(f"  hop {self.phase.name}->{phase.name} after {self.t:.3f}s  vz={self._vz:+.2f} m/s  h={self._h:.3f} m")
+        self._foot_latch = None
         self.phase = phase
         self.t = 0.0
 
@@ -138,8 +146,11 @@ class HopController:
                 self._enter(HopPhase.FLIGHT)
 
         elif self.phase == HopPhase.FLIGHT:
+            
             if contact is not None:
                 if not np.any(contact):
+                    if not self._left_ground:
+                        self._t_air0 = self.t
                     self._left_ground = True
                 land = self._left_ground and bool(np.any(contact)) and self.t >= c.min_flight_s
                 if not self._left_ground and self.t > c.unload_timeout_s:
@@ -184,14 +195,24 @@ class HopController:
 
         elif self.phase == HopPhase.FLIGHT:
             airborne = self._left_ground
-            cmd.stance = np.zeros(4, dtype=bool) if airborne else np.ones(4, dtype=bool)  # no ballistic estimate until airborne
+            cmd.stance = np.zeros(4, dtype=bool) if airborne else np.ones(4, dtype=bool)
             cmd.force_ramp = 0.0
             cmd.f_world = np.zeros((4, 3))
+
+            if self._foot_latch is None:
+                self._foot_latch = np.array(lc.foot_pos_body_m())    # takeoff pose, CoM-relative, body frame
+
+            tuck = -0.005 if airborne else -c.extension_m
+            nom = np.array([lc.nominal_foot_body_m(i) + np.array([0.0, 0.0, tuck]) for i in range(4)])
+
             if not airborne:
-                tuck = -c.extension_m          # hold extended until the feet unload
+                des = self._foot_latch.copy()      # zero xy spring: don't fight the ground
+                des[:, 2] = nom[:, 2]              # keep z extended
             else:
-                tuck = -0.005                  # standing pose, a hair extended, ready for touchdown
-            cmd.foot_body_des = np.array([lc.nominal_foot_body_m(i) + np.array([0.0, 0.0, tuck]) for i in range(4)])
+                a = np.clip((self.t - self._t_air0) / c.flight_blend_s, 0.0, 1.0)
+                des = (1.0 - a) * self._foot_latch + a * nom
+
+            cmd.foot_body_des = des
             cmd.foot_body_gain = c.flight_gain
             cmd.joint_damp_scale = 1.0
 
@@ -204,22 +225,31 @@ class HopController:
 
     def _push_forces(self, s) -> np.ndarray:
         c = self.cfg
+        r = self._foot_rel                      # moved up
         fz = np.full(4, self.f_total / 4.0)
 
-        # horizontal share, clamped to the friction cone
+        # horizontal share
         f = np.zeros((4, 3))
         f[:, :2] = self.f_h_world / 4.0
+
+        # NEW: yaw torque as tangential foot forces, (r x f)_z = rx*fy - ry*fx
+        if self.tau_z != 0.0:
+            denom = np.sum(r[:, 0] ** 2 + r[:, 1] ** 2) + 1e-9
+            f[:, 0] += -r[:, 1] * self.tau_z / denom
+            f[:, 1] +=  r[:, 0] * self.tau_z / denom
+
+        # friction cone clamp (now covers translation + yaw together)
         n = np.linalg.norm(f[:, :2], axis=1)
         f[:, :2] *= np.minimum(1.0, c.mu * c.mu_margin * fz / np.maximum(n, 1e-9))[:, None]
 
+        # roll/pitch correction (unchanged, minus the old `r = ...` line)
         cy, sy = np.cos(s.yaw), np.sin(s.yaw)
         Rz = np.array([[cy, -sy], [sy, cy]])
         att_err = np.array([s.roll - self.body.roll_ref, s.pitch - self.body.pitch_ref])
         w_h = Rz.T @ s.angular_vel[:2]
         tau_w = Rz @ (-c.att_kp * att_err - c.att_kd * w_h)
 
-        r = self._foot_rel
-        tau_h = np.cross(r, f).sum(axis=0)          # torque about the CoM from the horizontal forces
+        tau_h = np.cross(r, f).sum(axis=0)
         A = np.array([r[:, 1], -r[:, 0]])
         f[:, 2] = np.clip(fz + np.linalg.pinv(A) @ (tau_w - tau_h[:2]), 0.0, self.f_foot_max)
         return f

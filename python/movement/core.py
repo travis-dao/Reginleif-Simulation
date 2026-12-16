@@ -99,6 +99,7 @@ class Core:
         self.hop_pending = False
         self.hop_push_g = None
         self.hop_push_xy = None
+        self.hop_yaw_torque = 0.0        # NEW
 
     @property
     def swing_err(self) -> np.ndarray:             # log: |swing ref - foot| per leg
@@ -124,8 +125,9 @@ class Core:
         zero while walking stops the gait and returns to STAND. Speed is clamped to vel_limit"""
         self.motion_cmd.set_velocity(vel_xy_mps, yaw_rate)
 
-    def request_hop(self, push_g=None, push_xy=None):
+    def request_hop(self, push_g=None, push_xy=None, yaw_torque=0.0):
         self.hop_pending, self.hop_push_g, self.hop_push_xy = True, push_g, push_xy
+        self.hop_yaw_torque = yaw_torque      # Nm, + = left (CCW)
 
     @property
     def holding(self) -> bool:
