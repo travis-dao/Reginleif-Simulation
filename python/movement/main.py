@@ -15,6 +15,7 @@ sys.path.insert(0, str(PYTHON_DIR))
 from movement import *
 from sim import util, config
 from sim.util import Logger
+from sim.disturbance import Disturbance
 from input import StateVisualizer, InputController
 
 LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
@@ -78,6 +79,8 @@ def build():
 def sim():
     model, data, body_id, core, lc, imu = build()
 
+    dist = Disturbance(model, data, "base_link")
+
     ld = slice(6, model.nv)      # assumes base_link has a freejoint first; adjust if not
 
     state_visualizer = StateVisualizer()
@@ -130,19 +133,20 @@ def sim():
                     if lc.cmd.force_ramp >= 1.0:
                         if t_ready is None:
                             t_ready = data.time
-                        # if t_walk is None and data.time - t_ready > WALK_DELAY_S:
-                        #     core.set_velocity(WALK_VEL, 0.1)      # STAND -> PUSH -> WALK
-                        #     t_walk = data.time
-                        #     print(f"t={data.time:.2f} walk command {WALK_VEL}")
-                        # elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
-                        #     core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
-                        #     walk_stopped = True
-                        #     print(f"t={data.time:.2f} stop command")
-                    if t_hop is None and lc.cmd.force_ramp >= 1.0 and data.time - t_ready > 1.0:
-                        print(f"requesting hop")
-                        dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
-                        core.request_hop(1.3, push_xy=150.0 * dir, yaw_torque=30.0)
-                        t_hop = data.time
+                        if t_walk is None and data.time - t_ready > WALK_DELAY_S:
+                            core.set_velocity(WALK_VEL, 0.0)      # STAND -> PUSH -> WALK
+                            t_walk = data.time
+                            print(f"t={data.time:.2f} walk command {WALK_VEL}")
+                            dist.push((0, 1), 30.0, duration=1.0, delay=0.5)
+                        elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
+                            core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
+                            walk_stopped = True
+                            print(f"t={data.time:.2f} stop command")
+                    # if t_hop is None and lc.cmd.force_ramp >= 1.0 and data.time - t_ready > 1.0:
+                    #     print(f"requesting hop")
+                    #     dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
+                    #     core.request_hop(1.3, push_xy=150.0 * dir, yaw_torque=30.0)
+                    #     t_hop = data.time
 
                     # if core.hop.phase == 1:
                     #     print(f"max torque={lc.last_tau_raw.max()}")
@@ -180,9 +184,11 @@ def sim():
 
                 lc.update(dt, core.estimator.state)
 
+                dist.update()
                 mujoco.mj_step(model, data)
 
                 viewer.user_scn.ngeom = 0
+                dist.draw(viewer)
                 util.draw_arrow(viewer, model, data, core.mpc_runner._f_world, core.mpc.cfg.mass)
                 util.draw_support(viewer, model, data, np.array(core.gait.scheduler.stance))
 
