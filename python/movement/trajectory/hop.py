@@ -68,7 +68,6 @@ class HopController:
         self._vz = 0.0
         self._tau_peak, self._n_clip, self._n_push, self._tau_lim = 0.0, 0, 0, MAX_TORQUE
         self.f_h_world = np.zeros(2)
-        self.tau_z = 0.0                 # NEW: feedforward yaw torque during the push [Nm]
         self._foot_latch = None
         self._t_air0 = 0.0
 
@@ -78,7 +77,7 @@ class HopController:
 
     # ------------------------------------------------------------------ lifecycle
     def begin(self, body, mass_kg: float, f_foot_max: float, foot_rel: np.ndarray, 
-              push_g: Optional[float] = None,  push_xy = None, yaw: float = 0.0, yaw_torque: float = 0.0) -> None:
+              push_g: Optional[float] = None, push_xy=None, yaw: float = 0.0) -> None:
         """push_g = net push acceleration in g (F_total = m g (1 + push_g)). None = config default."""
         c = self.cfg
         self.body = body
@@ -106,7 +105,6 @@ class HopController:
         fxy = np.array(c.push_xy_heading_n if push_xy is None else push_xy, dtype=float)
         cy, sy = np.cos(yaw), np.sin(yaw)
         self.f_h_world = np.array([[cy, -sy], [sy, cy]]) @ fxy   # latch heading at hop start
-        self.tau_z = yaw_torque
 
     def _enter(self, phase: HopPhase) -> None:
         if self.cfg.verbose and self.phase == HopPhase.PUSH and self._n_push:
@@ -232,13 +230,7 @@ class HopController:
         f = np.zeros((4, 3))
         f[:, :2] = self.f_h_world / 4.0
 
-        # NEW: yaw torque as tangential foot forces, (r x f)_z = rx*fy - ry*fx
-        if self.tau_z != 0.0:
-            denom = np.sum(r[:, 0] ** 2 + r[:, 1] ** 2) + 1e-9
-            f[:, 0] += -r[:, 1] * self.tau_z / denom
-            f[:, 1] +=  r[:, 0] * self.tau_z / denom
-
-        # friction cone clamp (now covers translation + yaw together)
+        # friction cone clamp
         n = np.linalg.norm(f[:, :2], axis=1)
         f[:, :2] *= np.minimum(1.0, c.mu * c.mu_margin * fz / np.maximum(n, 1e-9))[:, None]
 

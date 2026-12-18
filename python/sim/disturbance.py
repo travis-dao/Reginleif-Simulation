@@ -124,8 +124,7 @@ class Disturbance:
     def random_pushes(self, mag_range=(10.0, 40.0), interval=(2.0, 5.0), duration: float = 0.15,
                       frame: str = "world", planar: bool = True, shape: str = "half_sine"):
         """Start periodic random shoves (random direction/magnitude/gap). Call stop_random() to end."""
-        self._random_cfg = dict(mag=mag_range, interval=interval, duration=duration,
-                                frame=frame, planar=planar, shape=shape)
+        self._random_cfg = dict(mag=mag_range, interval=interval, duration=duration, frame=frame, planar=planar, shape=shape)
         self._next_random_t = self.data.time + self._rng.uniform(*interval)
 
     def stop_random(self):

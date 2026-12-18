@@ -96,8 +96,7 @@ class JumpMode(ModeState):
         core.hop_pending = False
         core.hop.begin(core.body_cmd, core.lc.mass_kg, 1.2 * core.mpc.cfg.f_max,
                 tick.foot_w - tick.s0.pos, core.hop_push_g,
-                push_xy=core.hop_push_xy, yaw=tick.s0.yaw,
-                yaw_torque=core.hop_yaw_torque)
+                push_xy=core.hop_push_xy, yaw=tick.s0.yaw)
 
     def update(self, core, tick):
         sensor = core.touchdown.detector is not None
