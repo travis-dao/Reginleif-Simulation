@@ -16,7 +16,7 @@ from movement import *
 from sim import util, config
 from sim.util import Logger
 from sim.disturbance import Disturbance
-from input import StateVisualizer, InputController
+from input import StateVisualizer, InputController, InputVisualizer
 
 LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
 
@@ -85,6 +85,7 @@ def sim():
 
     state_visualizer = StateVisualizer()
     input_controller = InputController()
+    input_visualizer = InputVisualizer()
     logger = Logger()
 
     mpc_active = False
@@ -105,6 +106,7 @@ def sim():
                 dt = model.opt.timestep
 
                 input = input_controller.get_input()
+                input_visualizer.update(command=input)
 
                 imu.update(dt)
                 s = core.estimate(dt, imu.read())
@@ -200,6 +202,7 @@ def sim():
                     time.sleep(sleep if core.mode.name != "JUMP" else sleep * 1)
     finally:
         state_visualizer.close()
+        input_controller.stop()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         logger.save(str(LOG_PATH))
 
