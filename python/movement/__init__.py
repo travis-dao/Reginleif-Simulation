@@ -10,6 +10,7 @@ from .leg_controller import LegController, CoMModel
 from .trajectory.com_reference import CoMReference, Phase
 from .trajectory.touchdown import TD, TouchdownConfig, TouchdownMonitor
 from .command.body_command import BodyCommand
+from .trajectory.hop import HopConfig, HopController, HopPhase
 
 from .sensors.imu import Imu, ImuData
 from .sensors.contact import FootContactDetector

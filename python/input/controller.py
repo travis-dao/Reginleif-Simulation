@@ -8,6 +8,7 @@ from math import hypot
 
 LEFT_X_AXIS = 0
 LEFT_Y_AXIS = 1
+JUMP_BUTTON = 0             # "A" on an Xbox controller
 STARTUP_TIMEOUT_S = 6.0     # parent: max wait for the child's handshake
 DETECT_TIMEOUT_S = 3.0      # child: Bluetooth controllers enumerate asynchronously
 
@@ -21,12 +22,13 @@ def _child_python() -> str:
 
 
 class ControllerInput:
-    """Parent-side handle. Latest left-stick (x, y) from a reader subprocess.
+    """Parent-side handle. Latest left-stick (x, y) and A-button state from a reader subprocess.
 
     Raises RuntimeError if no controller is connected at startup."""
 
     def __init__(self, deadzone: float = 0.1):
         self._axes = (0.0, 0.0)
+        self._jump = False
         self._ready = threading.Event()
         self._error = None
 
@@ -74,14 +76,19 @@ class ControllerInput:
 
         for line in self._proc.stdout:
             try:
-                x, y = json.loads(line)
+                x, y, jump = json.loads(line)
                 self._axes = (float(x), float(y))
+                self._jump = bool(jump)
             except (ValueError, TypeError):
                 pass
         self._axes = (0.0, 0.0)          # reader died: command zero, never hold last value
+        self._jump = False
 
     def get_axes(self) -> tuple[float, float]:
         return self._axes
+
+    def get_jump(self) -> bool:
+        return self._jump
 
     def stop(self):
         self._proc.terminate()
@@ -140,7 +147,10 @@ def _worker(deadzone: float):
                     js = None
 
         x = y = 0.0
+        jump = False
         if js is not None:
+            if js.get_numbuttons() > JUMP_BUTTON:
+                jump = bool(js.get_button(JUMP_BUTTON))
             x = js.get_axis(LEFT_X_AXIS)
             y = js.get_axis(LEFT_Y_AXIS)            # stick up is negative; flip so up = +Y
             mag = hypot(x, y)
@@ -149,7 +159,7 @@ def _worker(deadzone: float):
             elif mag > 1.0:
                 x, y = x / mag, y / mag
 
-        if not _emit([x, y]):
+        if not _emit([x, y, jump]):
             break
         clock.tick(100)
 

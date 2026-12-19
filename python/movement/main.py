@@ -146,11 +146,11 @@ def sim():
                         #     dist.stop_random()
                         
                         # JUMP TESTING
-                        # if t_hop is None and data.time - t_ready > 1.0:
-                        #     print(f"requesting hop")
-                        #     dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
-                        #     core.request_hop(1.3, push_xy=150.0 * dir)
-                        #     t_hop = data.time
+                        if input.jump and data.time - t_ready > 1.0 and core.hop.phase == HopPhase.DONE:
+                            print(f"requesting hop")
+                            dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
+                            core.request_hop(1.3, push_xy=150.0 * dir)
+                            t_hop = data.time
 
                         # TURN TESTING
                         core.set_velocity((0.0, 0.0), yaw_rate=-input.x * YAW_RATE)

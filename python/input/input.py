@@ -9,6 +9,7 @@ from input.keyboard import KeyboardInput
 class Input:
     x: float = 0.0
     y: float = 0.0
+    jump: bool = False
 
 
 class InputController:
@@ -36,7 +37,11 @@ class InputController:
 
     def get_input(self) -> Input:
         self.input_.x, self.input_.y = self.controls.get_axes()
+        self.input_.jump = self.controls.get_jump()
         return self.input_
+
+    def get_jump_input(self) -> bool:
+        return self.controls.get_jump()
 
     def stop(self):
         self.controls.stop()

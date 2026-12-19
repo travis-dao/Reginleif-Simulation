@@ -17,7 +17,9 @@ class KeyboardInput:
     so it works without owning a window (on macOS, grant the terminal/IDE
     Input Monitoring / Accessibility permission).
 
-    Same interface as ControllerInput: get_axes() -> (x, y), stop().
+    Space bar acts as the jump button (the "A" button on the controller).
+
+    Same interface as ControllerInput: get_axes() -> (x, y), get_jump() -> bool, stop().
     Raises RuntimeError if pynput is unavailable."""
 
     def __init__(self, deadzone: float = 0.1):
@@ -30,6 +32,7 @@ class KeyboardInput:
         self._deadzone = deadzone
         self._pressed: set[tuple[int, int]] = set()   # held direction vectors, by key id
         self._held: set = set()
+        self._jump = False
         self._lock = threading.Lock()
 
         self._listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
@@ -46,13 +49,24 @@ class KeyboardInput:
             return ("s", name)
         return None
 
+    def _is_jump(self, key) -> bool:
+        return key == self._keyboard.Key.space
+
     def _on_press(self, key):
+        if self._is_jump(key):
+            with self._lock:
+                self._jump = True
+            return
         kid = self._key_id(key)
         if kid is not None:
             with self._lock:
                 self._held.add(kid)
 
     def _on_release(self, key):
+        if self._is_jump(key):
+            with self._lock:
+                self._jump = False
+            return
         kid = self._key_id(key)
         if kid is not None:
             with self._lock:
@@ -72,7 +86,12 @@ class KeyboardInput:
             x, y = x / mag, y / mag      # diagonals normalized, like the stick
         return (x, y)
 
+    def get_jump(self) -> bool:
+        with self._lock:
+            return self._jump
+
     def stop(self):
         self._listener.stop()
         with self._lock:
             self._held.clear()
+            self._jump = False
