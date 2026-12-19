@@ -130,6 +130,7 @@ def _limit_for(joint_name: str):
     leg, jn = joint_name.split("_", 1)
     return getattr(JointConfig.limits[int(leg[3:])], jn)
 
+
 def add_blue_skybox(root):
     """Add a procedural blue skybox texture to the MuJoCo XML."""
     asset = root.find("asset")
@@ -149,6 +150,34 @@ def add_blue_skybox(root):
         width="512", height="3072",
     )
 
+
+def add_grid_floor_material(root):
+    """Add a procedural grid texture + material for the floor."""
+    asset = root.find("asset")
+
+    if asset is None:
+        asset = ET.Element("asset")
+        root.insert(0, asset)
+
+    # Remove existing versions so this is safe to call repeatedly.
+    for tag, name in (("texture", "grid_tex"), ("material", "grid_mat")):
+        for elem in list(asset.findall(tag)):
+            if elem.get("name") == name:
+                asset.remove(elem)
+
+    ET.SubElement(asset, "texture",
+        name="grid_tex", type="2d", builtin="checker", mark="edge",
+        rgb1="0.82 0.82 0.82", rgb2="0.82 0.82 0.82",
+        markrgb="0.35 0.35 0.35",
+        width="300", height="300",
+    )
+    ET.SubElement(asset, "material",
+        name="grid_mat", texture="grid_tex",
+        texuniform="true", texrepeat="1 1",
+        reflectance="0.0",
+    )
+
+
 def build_sim_xml(src: str, dst: str, damping: float = 0.0, start_height: float | None = None):
     """Remap the full XML model and configure the simulation."""
     tree = ET.parse(src)
@@ -161,6 +190,7 @@ def build_sim_xml(src: str, dst: str, damping: float = 0.0, start_height: float 
     # Remap all named elements and references before configuring joints.
     remap_xml_names(root)
     add_blue_skybox(root)
+    add_grid_floor_material(root)
 
     # Increase friction on all foot sphere geoms.
     foot_geoms = []
@@ -242,8 +272,8 @@ def build_sim_xml(src: str, dst: str, damping: float = 0.0, start_height: float 
     ET.SubElement(keyframe, "key", name="initial", qpos=" ".join(f"{value:.6f}" for value in qpos))
 
     # Add floor and lighting.
-    ET.SubElement(wb, "geom", name="floor", type="plane", 
-                  size="10 10 0.1", pos="0 0 0", rgba="0.8 0.8 0.8 1", 
+    ET.SubElement(wb, "geom", name="floor", type="plane",
+                  size="10 10 0.1", pos="0 0 0", material="grid_mat",
                   contype="1", conaffinity="1", friction="2.0 0.1 0.1")
     ET.SubElement(wb, "light", name="top_light", pos="0 0 5", dir="0 0 -1", diffuse="0.6 0.6 0.6")
 
