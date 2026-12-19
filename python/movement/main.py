@@ -148,12 +148,12 @@ def sim():
                         # JUMP TESTING
                         if input.jump and data.time - t_ready > 1.0 and core.hop.phase == HopPhase.DONE:
                             print(f"requesting hop")
-                            dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
+                            dir = np.array([input.y, -input.x]) / np.sqrt(2) # back right
                             core.request_hop(1.3, push_xy=150.0 * dir)
                             t_hop = data.time
 
                         # TURN TESTING
-                        core.set_velocity((0.0, 0.0), yaw_rate=-input.x * YAW_RATE)
+                        # core.set_velocity((0.0, 0.0), yaw_rate=-input.x * YAW_RATE)
 
                     # if core.hop.phase == 1:
                     #     print(f"max torque={lc.last_tau_raw.max()}")

@@ -38,9 +38,9 @@ class HopConfig:
     min_flight_s: float = 0.05
     unload_timeout_s: float = 0.04    # feet must leave the ground within this, else abort to LAND
     land_gain_scale: Tuple[float, float] = (1.0, 6.0)  # (kp, kd) multipliers on the hold law
-    land_absorb_s: float = 0.30
-    att_kp: float = 20.0              # Nm/rad, roll/pitch correction during the push
-    att_kd: float = 1.5               # Nm s/rad
+    land_absorb_s: float = 0.05
+    att_kp: float = 100.0              # Nm/rad, roll/pitch correction during the push
+    att_kd: float = 5               # Nm s/rad
     push_accel_g: float = 1.4         # net push acceleration in g: F_total = m g (1 + this); 1.0 -> ~2 mg
     verbose: bool = True
 
