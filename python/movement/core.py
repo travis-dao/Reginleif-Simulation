@@ -9,6 +9,7 @@ from .trajectory.com_reference import CoMReference
 from .mpc.mpc import MPC, MPCResult, State
 from .mpc.mpc_problem import build_problem, landing_steps
 from .mpc.mpc_runner import MPCRunner
+from .mpc.config import *
 
 from .state.state_estimator import StateEstimator, EstimatorConfig, ImuData
 from .state.modes import Mode, ModeState, make_modes
@@ -64,7 +65,7 @@ class Core:
         # commands
         self.cmd = self.lc.cmd                 # LegCommand: written here, read by the LegController (shared object)
         self.body_cmd = BodyCommand()
-        self.motion_cmd = MotionCommand(cfg.vel_limit_mps)
+        self.motion_cmd = MotionCommand(cfg.vel_limit_mps, stand_yaw_limit=np.deg2rad(10))
         self.start_delay_s = float(cfg.start_delay_s)
 
         # gait + trajectory
@@ -83,7 +84,7 @@ class Core:
         # state/mode stuff
         self.estimator = StateEstimator(EstimatorConfig(
             foot_rel_body_fn=self.lc.foot_pos_body_m,
-            stance_fn=self.lc.stance_flags
+            stance_fn=self.lc.stance_flags,
         ))
         self.state: State = self.estimator.state
         self._modes = make_modes()
@@ -118,6 +119,10 @@ class Core:
     def set_attitude(self, roll_rad: float, pitch_rad: float) -> None:
         self.body_cmd.set_attitude(roll_rad, pitch_rad)
 
+    def set_yaw(self, yaw_input: float, dt: float) -> None:
+        self.body_cmd.set_yaw(yaw_input, dt)
+        return
+
     def set_velocity(self, vel_xy_mps, yaw_rate=0.0) -> None:
         """Command a body velocity (heading frame: x forward, y left) in m/s.
         Nonzero from STAND starts PUSH -> WALK (once the MPC force ramp has finished);
@@ -148,6 +153,7 @@ class Core:
 
     def engage(self) -> None:
         self.motion_cmd.engage(self.state.yaw)
+        self.body_cmd.reset_trim()
         self.com.engage(self.state.pos[:2])
         self.t_engaged = 0.0
         self.mpc_runner.reset()
@@ -164,13 +170,18 @@ class Core:
         self.t_engaged += dt_s
         self.mpc_runner.advance(dt_s)
         s0 = self.state
-        motion = self.motion_cmd.begin_tick(s0.yaw, dt_s, self.touchdown.fault, turn_ok=(self.mode == Mode.WALK and not self.holding))
+        motion = self.motion_cmd.begin_tick(
+            s0.yaw, dt_s, self.touchdown.fault,
+            turn_ok=(self.mode == Mode.WALK and not self.holding),
+            stand_turn_ok=(self.mode == Mode.STAND and not self.holding and self.t_engaged >= self.ramp_s),
+        )
         return Tick(dt_s, s0, foot_pos_world(s0, self.lc.foot_pos_body_m()), motion)
 
     def update(self, dt_s: float) -> Optional[MPCResult]:
         tick = self._begin_tick(dt_s) # frozen state for this dt
 
         self._update_mode(tick)
+        self.mpc.set_state_config(STAND_CONFIG if self.mode == Mode.STAND else WALK_CONFIG)
         self._update_lean(tick.dt)
         self._lean_p = self.lean_xy(tick)
         self._update_foot_placement_cmd(tick)
@@ -179,6 +190,12 @@ class Core:
         self.scheduler.update(tick.dt, landing_ok=landing_ok)           # update contact
         swing_p, swing_v = self.feet.update(tick, self._foot_ctx(tick)) # update trajectory controller
         self.body_cmd.update(tick.dt)   # update body command
+        self.body_cmd.update_trim(
+            tick.dt, tick.s0.roll, tick.s0.pitch,
+            enabled=(self.mode == Mode.STAND
+                    and self._force_ramp() >= 1.0
+                    and bool(self.scheduler.stance.all())),
+        )
 
         res = self._step_solve(tick)    # mpc solve
 

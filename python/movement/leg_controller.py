@@ -38,6 +38,23 @@ class LegCommand:
     joint_damp_scale: float = 1.0      # multiplier on kd_joint (jump phases lower it)
 
 
+import mujoco
+
+class CoMModel:
+    """CoM offset in the body frame (CoM minus body origin) from measured joint angles + model masses."""
+    def __init__(self, model, body_id: int):
+        self.m, self.body_id = model, body_id
+        self.d = mujoco.MjData(model)
+        mujoco.mj_resetData(model, self.d)
+        self.d.qpos[0:7] = [0, 0, 0, 1, 0, 0, 0]       # free joint at identity: body axes == world axes
+
+    def __call__(self, joint_qpos: np.ndarray) -> np.ndarray:
+        d = self.d
+        d.qpos[7:] = joint_qpos                         # all leg + ankle joints, same order as the model
+        mujoco.mj_kinematics(self.m, d)
+        mujoco.mj_comPos(self.m, d)                     # fills subtree_com
+        return d.subtree_com[self.body_id] - d.xpos[self.body_id]
+
 
 class LegController:
     """Stance legs (set by the ContactScheduler):
@@ -50,7 +67,7 @@ class LegController:
     so that the legs themselves move the body to the commanded height.
     """
 
-    def __init__(self, model, data, mass_kg: float = 12.0, z_neutral_m: float = 0.20, com_offset_m=(0.0, 0.0, 0.0)):
+    def __init__(self, model, data, mass_kg: float = 12.0, z_neutral_m: float = 0.20, com_offset_m=(0.0, 0.0, 0.0), com_model: CoMModel = None):
         self.driver = LegDriver(model, data)
         # true CoM minus the body-frame origin, in the body frame (m). Every foot vector handed to
         # the estimator / MPC / hold is taken relative to the CoM, so state.pos is the CoM.
@@ -58,6 +75,7 @@ class LegController:
         self.mass_kg = mass_kg               # set to mpc.cfg.mass
         self.z_neutral_m = z_neutral_m       # body height at which Offset.neutral_foot_pos_lf is valid
         self.cmd = LegCommand(z_des_m=z_neutral_m)   # default command; Core shares this object (or passes its own to update)
+        self.com_model = com_model
 
         self.kp_hold = 300.0                 # N/m   Cartesian stiffness toward the nominal foot position
         self.kd_hold = 5.0                   # N s/m
@@ -107,6 +125,9 @@ class LegController:
         target = self.cmd.joint_damp_scale
         step = self.damp_slew_per_s * dt_s
         self._damp_scale += float(np.clip(target - self._damp_scale, -step, step))
+
+        if self.com_model is not None:                       # before the leg loop, so p and _foot_lf agree
+            self.c_body_m = self.com_model(self.driver.data.qpos[7:])
 
         for i in range(4):
             q = self.driver.get_angles(i)

@@ -16,7 +16,8 @@ class MotionSnap:
     gait_speed: float         # worst-case foot speed, used to pick the gait period
 
 class MotionCommand:
-    def __init__(self, vel_limit, yaw_rate_limit=0.4, yaw_accel=1.0, max_yaw_lag=0.15, leg_radius_m=0.12):
+    def __init__(self, vel_limit, yaw_rate_limit=0.4, yaw_accel=1.0, max_yaw_lag=0.15,
+                 leg_radius_m=0.12, stand_yaw_limit=np.deg2rad(15.0)):
         self.vel_limit = float(vel_limit)
         self._vel = np.zeros(2)
         self.yaw = 0.0
@@ -25,6 +26,8 @@ class MotionCommand:
         self.wz = 0.0                      # slewed
         self.yaw_rate_limit, self.yaw_accel = yaw_rate_limit, yaw_accel
         self.max_yaw_lag, self.leg_radius = max_yaw_lag, leg_radius_m
+        self.yaw_anchor = 0.0
+        self.stand_yaw_limit = stand_yaw_limit
 
     def set_velocity(self, v, yaw_rate: float = 0.0) -> None:
         v = np.asarray(v, float).reshape(2).copy()
@@ -36,17 +39,27 @@ class MotionCommand:
 
 
     def engage(self, measured_yaw: float) -> None:
-        self.yaw = measured_yaw
+        self.yaw = self.yaw_anchor = measured_yaw
 
-    def begin_tick(self, measured_yaw, dt, inhibit, turn_ok):
+    def set_anchor(self, yaw: float) -> None:
+        self.yaw_anchor = yaw
+
+    def begin_tick(self, measured_yaw, dt, inhibit, turn_ok, stand_turn_ok=False):
         yaw = measured_yaw + wrap(self.yaw - measured_yaw)
         self.inhibit = inhibit
 
-        # turn only in WALK, and not while a foot is parked (like the CoM reference)
-        target = self._wz_cmd if (turn_ok and not inhibit) else 0.0
+        can_turn = (turn_ok or stand_turn_ok) and not inhibit
+        target = self._wz_cmd if can_turn else 0.0
         step = self.yaw_accel * dt
         self.wz += float(np.clip(target - self.wz, -step, step))
         yaw += self.wz * dt
+
+        if stand_turn_ok:                                   # standing look-around: stay within ±limit of the anchor
+            anchor = measured_yaw + wrap(self.yaw_anchor - measured_yaw)
+            lo, hi = anchor - self.stand_yaw_limit, anchor + self.stand_yaw_limit
+            if (yaw >= hi and self.wz > 0) or (yaw <= lo and self.wz < 0):
+                self.wz = 0.0                               # don't keep winding the rate into the limit
+            yaw = float(np.clip(yaw, lo, hi))
 
         err = yaw - measured_yaw                               # lag governor
         if abs(err) > self.max_yaw_lag:

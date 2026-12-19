@@ -116,6 +116,26 @@ def draw_support(
 
         scene.ngeom += 1
 
+    # Draw the center of the support quadrilateral when all 4 legs are grounded.
+    if len(grounded_feet_idx) == 4 and len(foot_positions) == 4:
+        support_center = foot_positions.mean(axis=0)
+
+        SUPPORT_CENTER_RADIUS = 0.015
+        SUPPORT_CENTER_COLOR = [0.0, 0.5, 1.0, 1.0]  # Blue
+
+        geom = scene.geoms[scene.ngeom]
+
+        mujoco.mjv_initGeom(
+            geom,
+            type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+            size=np.array([SUPPORT_CENTER_RADIUS, 0.002, 0.0]),
+            pos=support_center,
+            mat=np.eye(3).flatten(),
+            rgba=np.array(SUPPORT_CENTER_COLOR, dtype=np.float32),
+        )
+
+        scene.ngeom += 1
+
     # Draw base_link as a flat circle:
     # green if inside, red if outside.
     geom = scene.geoms[scene.ngeom]

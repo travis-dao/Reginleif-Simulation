@@ -40,7 +40,7 @@ def reference(n: int, dt: float, s0: State, body: BodyCommand, yaw_des: float, y
     for k in range(n):
         t = (k + 1) * dt
         x = np.zeros(NX)
-        x[IDX_THETA:IDX_THETA + 3] = [body.roll_ref, body.pitch_ref, yaw_des + yaw_rate * t]
+        x[IDX_THETA:IDX_THETA + 3] = [body.roll_mpc, body.pitch_mpc, yaw_des + yaw_rate * t]
         p, v = com_at((k + 1) * dt)
         x[IDX_POS:IDX_POS + 3] = [p[0], p[1], body.z_ref]
         x[IDX_OMEGA + 2] = yaw_rate          # world-z angular velocity

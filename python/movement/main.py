@@ -25,6 +25,7 @@ START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + 1      # includes ankle
 # walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
 # x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
 WALK_VEL = (0.07, 0.0)
+YAW_RATE = np.deg2rad(20.0)   # rad/s at full stick
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 6.0
 
@@ -45,29 +46,24 @@ def build():
 
     body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
     mass = float(model.body_subtreemass[body_id])
-    print(f"mass={mass}")
+    print(f"mass={mass:.3f}")
 
     mpc = MPC(MPCConfig(
+        dt=0.02, horizon=30,
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
-        f_min=0.0, f_max=float(G * mass / 4 * 2.3),
-        # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
-        Q_diag=np.array([20, 30, 50,
-                         1, 1, 50,
-                         40, 1, 1,
-                         50, 20, 5,
-                         0]),
+        f_min=0.0, f_max=float(G * mass / 4 * 2.3)
     ))
     # CoM offset in the body frame at the neutral pose (subtree CoM: matches the mass and inertia above)
     R_b = data.xmat[body_id].reshape(3, 3)
     c_body = R_b.T @ (data.subtree_com[body_id] - data.xpos[body_id])
     print("CoM offset in body frame [m]:", np.round(c_body, 4))
-    lc = LegController(model, data, mass_kg=mass, com_offset_m=c_body)
+    lc = LegController(model, data, mass_kg=mass, com_offset_m=c_body, com_model=CoMModel(model, body_id))
     imu = Imu(model, data, "base_link")
     contact_detector = FootContactDetector(model)
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
-    core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, start_delay_s=START_DELAY_S, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector))
+    core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector))
 
     # start the estimator at the known spawn pose
     # (state.pos is the CoM, so initialise it at the CoM, not the body origin)
@@ -99,6 +95,16 @@ def sim():
     hop_log = []
     push_dbg = []
 
+    # --- drift debug ---
+    FOOT_GEOMS = [f"leg{i}_foot_link_geom" for i in range(4)]
+    foot_gids = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, n) for n in FOOT_GEOMS]
+    assert all(g >= 0 for g in foot_gids), f"foot geom not found: {list(zip(FOOT_GEOMS, foot_gids))}"
+
+    com0 = None          # true CoM xy at engage
+    est0 = None          # estimated CoM xy at engage
+    feet0 = None         # true foot xy at engage
+    drift_log = []       # (t, true_com_xy, est_xy, feet_xy) for plotting later
+
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
             while viewer.is_running():
@@ -116,7 +122,8 @@ def sim():
                     state=core.state,
                     z_des=core.body_cmd.z_ref,
                     f_world=core.mpc_runner._f_world,
-                    joint_damp=lc._damp_scale
+                    joint_damp=lc._damp_scale,
+                    max_tau=np.round(np.abs(lc.last_tau_raw).max(), 3)
                 )
 
                 # Engage MPC once the robot has settled.
@@ -127,6 +134,10 @@ def sim():
                         core.engage()                      # latches yaw/hold point and restarts the force ramp
                         mpc_active = True
 
+                        com0 = data.subtree_com[body_id][:2].copy()
+                        est0 = core.state.pos[:2].copy()
+                        feet0 = data.geom_xpos[foot_gids][:, :2].copy()
+
                         print(f"MPC engaged at t={data.time:.2f}s, z0={z0:.3f} m")
                         print(f"Base height: {data.xpos[body_id][2]:.3f} m")
 
@@ -135,27 +146,45 @@ def sim():
                     if lc.cmd.force_ramp >= 1.0:
                         if t_ready is None:
                             t_ready = data.time
-                        # if t_walk is None and data.time - t_ready > WALK_DELAY_S:
-                        #     core.set_velocity(WALK_VEL, 0.0)      # STAND -> PUSH -> WALK
-                        #     t_walk = data.time
-                        #     print(f"t={data.time:.2f} walk command {WALK_VEL}")
-                        #     dist.random_pushes(mag_range=(40, 50), interval=[0.5], duration=0.2)
-                        # elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
-                        #     core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
-                        #     walk_stopped = True
-                        #     print(f"t={data.time:.2f} stop command")
-                        #     dist.stop_random()
-                    if t_hop is None and lc.cmd.force_ramp >= 1.0 and data.time - t_ready > 1.0:
-                        print(f"requesting hop")
-                        dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
-                        core.request_hop(1.3, push_xy=150.0 * dir)
-                        t_hop = data.time
+
+                        # WALK TESTING
+                        if t_walk is None and data.time - t_ready > WALK_DELAY_S:
+                            core.set_velocity(WALK_VEL, 0.1)      # STAND -> PUSH -> WALK
+                            t_walk = data.time
+                            print(f"t={data.time:.2f} walk command {WALK_VEL}")
+                            # dist.random_pushes(mag_range=(40, 50), interval=[0.5], duration=0.2)
+                        elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
+                            core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
+                            walk_stopped = True
+                            print(f"t={data.time:.2f} stop command")
+                            # dist.stop_random()
+                        
+                        # JUMP TESTING
+                        # if t_hop is None and data.time - t_ready > 1.0:
+                        #     print(f"requesting hop")
+                        #     dir = np.array([-1.0, -1.0]) / np.sqrt(2) # back right
+                        #     core.request_hop(1.3, push_xy=150.0 * dir)
+                        #     t_hop = data.time
+
+                        # TURN TESTING
+                        # core.set_velocity((0.0, 0.0), yaw_rate=-input.x * YAW_RATE)
 
                     # if core.hop.phase == 1:
                     #     print(f"max torque={lc.last_tau_raw.max()}")
 
                     core.sense(data)                         # measured foot contact -> touchdown gate
                     core.update(dt)
+
+                    if int(data.time * 10) != int((data.time - dt) * 10):
+                        cmd_f = core.mpc_runner._f_world[:, :2].sum(0)
+                        f6 = np.zeros(6); real = np.zeros(2)
+                        for i in range(data.ncon):
+                            mujoco.mj_contactForce(model, data, i, f6)
+                            real += data.contact[i].frame.reshape(3, 3).T[:2] @ f6[:3]
+                        r = core.mpc_runner.last_result
+                        print(f"t={data.time:.2f} cmd_fxy={np.round(cmd_f,2)} real_fxy={np.round(real,2)} "
+                            f"fz={np.round(core.mpc_runner._f_world[:,2],1)} ok={r.success if r else None} "
+                            f"yaw_err={core.motion_cmd.yaw - core.state.yaw:.3f} dCoM_x={(data.subtree_com[body_id][0]-com0[0])*1e3:.1f}mm")
 
                     if core.mode.name == "JUMP":
                         hop_log.append((data.time, data.subtree_com[body_id][2], data.xpos[body_id][2],

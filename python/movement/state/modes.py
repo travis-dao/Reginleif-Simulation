@@ -7,6 +7,7 @@ if TYPE_CHECKING:
     from ..core import Core, Tick
 
 from ..trajectory.hop import HopPhase   # only needed if you want to inspect phases here
+from ..util.const import EPSILON
 
 
 class Mode(IntEnum):
@@ -36,6 +37,9 @@ class ModeState:
 class StandMode(ModeState):
     mode = Mode.STAND
 
+    def enter(self, core, tick):
+        core.motion_cmd.set_anchor(tick.motion.yaw)
+
     def update(self, core, tick):
         sch = core.scheduler
         ready = core.t_engaged >= core.ramp_s and sch.is_standing and not sch.is_stopping and sch.stance.all()
@@ -43,7 +47,7 @@ class StandMode(ModeState):
             return None
         if core.hop_pending:
             return Mode.JUMP
-        return Mode.START if tick.motion.moving else None
+        return Mode.START if np.linalg.norm(tick.motion.vel_heading) > EPSILON else None
 
 
 class StartMode(ModeState):

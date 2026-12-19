@@ -18,6 +18,7 @@ import osqp
 import scipy.sparse as sp
 
 from ..util.const import G
+from .config import StateMpcConfig
 
 # ----------------------------------------------------------------------------
 # srb_model
@@ -203,11 +204,18 @@ class MPC:
         self.solver_initialized = False
         self._solver = None
 
-    def set_Q(self, Q_diag: np.ndarray) -> None:
-        """Change the state weights (Q) at runtime."""
-        cfg = self.cfg
-        cfg.Q_diag = np.asarray(Q_diag, dtype=float)
-        self.L_diag = np.tile(cfg.Q_diag, self.N)
+    def set_state_config(self, cfg: StateMpcConfig) -> None:
+        # Q_diag weights
+        self.cfg.Q_diag = cfg.Q_diag
+        self.L_diag = np.tile(np.asarray(cfg.Q_diag, dtype=float), self.N)
+
+        # R_weight, W
+        n = NU * self.N
+        self.cfg.R_weight = cfg.R_weight
+        self.K_diag = np.full(n, cfg.R_weight)
+        D = np.eye(n) - np.eye(n, k=-NU)
+        self.DtWD = cfg.W * D.T @ D
+        self.DtW = cfg.W * D.T
 
     # -- 1 -------------------------------------------------------------------
     def build_discrete_models(self, p: MPCProblem) -> None:
