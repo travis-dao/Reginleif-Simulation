@@ -16,7 +16,7 @@ class MotionSnap:
     gait_speed: float         # worst-case foot speed, used to pick the gait period
 
 class MotionCommand:
-    def __init__(self, vel_limit, yaw_rate_limit=0.4, yaw_accel=1.0, max_yaw_lag=0.15,
+    def __init__(self, vel_limit, yaw_rate_limit=np.deg2rad(50.0), yaw_accel=5.0, max_yaw_lag=0.15,
                  leg_radius_m=0.12, stand_yaw_limit=np.deg2rad(15.0)):
         self.vel_limit = float(vel_limit)
         self._vel = np.zeros(2)
