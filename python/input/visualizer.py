@@ -174,6 +174,7 @@ WINDOWS = {
 }
 
 def _worker(kind: str):
+    os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
     import pygame
 
     title, size, draw = WINDOWS[kind]
