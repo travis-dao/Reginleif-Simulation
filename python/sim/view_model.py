@@ -1,9 +1,8 @@
 from pathlib import Path
-import time
 
 import mujoco
 import mujoco.viewer
-import numpy as np
+import time
 
 import sys
 from pathlib import Path
@@ -12,54 +11,45 @@ from pathlib import Path
 PYTHON_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PYTHON_DIR))
 
-from movement.leg.leg_controller import LegController
-from sim.util.init_joint import init_joint
+import util, config
 
-XML_PATH = Path("models/body/xml/reginleif_sim.xml")
+util.build_sim_xml(config.SRC, config.DST)
 
-model = mujoco.MjModel.from_xml_path(str(XML_PATH))
+model = mujoco.MjModel.from_xml_path(config.DST)
 data = mujoco.MjData(model)
 
-base_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base")
+base_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
 
-# Reset simulation to the model's initial state.
 mujoco.mj_resetData(model, data)
 
-init_joint(model, data)
-
-# model.opt.gravity[:] = [0.0, 0.0, 0.0]
+model.opt.gravity[:] = [0.0, 0.0, 0.0]
 
 mujoco.mj_forward(model, data)
-
-# lc = LegController(model, data)
-
-printed_joint_angles = False
 
 print(f"Model has {model.njnt} joints", flush=True)
 print("Joint types:", [(model.joint(j).name, int(model.jnt_type[j])) for j in range(model.njnt)], flush=True)
 
+_jnt = model.body_jntadr[base_id]
+_qadr = model.jnt_qposadr[_jnt]
+_dofadr = model.jnt_dofadr[_jnt]
+
+# Spawn pose of the free joint (pos + quat), used to hold the base in place.
+HOLD_QPOS = data.qpos[_qadr:_qadr + 7].copy()
+
+def hold_base():
+    """Pin the base at its spawn pose and zero its velocity."""
+    data.qpos[_qadr:_qadr + 7] = HOLD_QPOS
+    data.qvel[_dofadr:_dofadr + 6] = 0.0
+
 with mujoco.viewer.launch_passive(model, data) as viewer:
     while viewer.is_running():
-        # lc.update(model.opt.timestep, None)
+        step_start = time.time()
+        dt = model.opt.timestep
 
         mujoco.mj_step(model, data)
+        hold_base()
+        mujoco.mj_forward(model, data)
         viewer.sync()
-
-        if data.time >= 1.0 and not printed_joint_angles:
-            print(f"\n=== Joint Angles at t={data.time:.2f}s ===", flush=True)
-
-            hinge_count = 0
-
-            for j in range(model.njnt):
-                if model.jnt_type[j] == mujoco.mjtJoint.mjJNT_HINGE:
-                    name = model.joint(j).name
-                    qpos_addr = model.jnt_qposadr[j]
-                    angle_rad = data.qpos[qpos_addr]
-
-                    print(f"{name}: {angle_rad:.4f} rad ({np.rad2deg(angle_rad):.2f} deg)", flush=True)
-                    hinge_count += 1
-
-            if hinge_count == 0:
-                print("No hinge joints found.", flush=True)
-
-            printed_joint_angles = True
+        sleep = dt - (time.time() - step_start)
+        if sleep > 0:
+            time.sleep(sleep)

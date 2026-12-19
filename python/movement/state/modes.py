@@ -1,0 +1,118 @@
+from enum import IntEnum
+from typing import Optional, Tuple, TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from ..core import Core, Tick
+
+from ..trajectory.hop import HopPhase   # only needed if you want to inspect phases here
+from ..util.const import EPSILON
+
+
+class Mode(IntEnum):
+    STAND = 0
+    START = 1       # fixed delay to hint MPC
+    WALK = 2
+    JUMP = 3
+
+
+class ModeState:
+    """One movement mode. update() returns the next Mode to switch to, or None to stay."""
+    mode: Mode
+    tracks_command = False      # foot placement follows the velocity command
+
+    def enter(self, core: "Core", tick: "Tick") -> None: ...
+    def exit(self, core: "Core", tick: "Tick") -> None: ...
+    def update(self, core: "Core", tick: "Tick") -> Optional[Mode]: return None
+    def apply(self, core, cmd) -> None: ...      # post-publish LegCommand override hook
+
+    def predict_com(self, core: "Core", tick: "Tick", t_ahead: float) -> np.ndarray:
+        return tick.s0.pos[:2] + tick.s0.linear_vel[:2] * t_ahead     # constant velocity
+
+    def walk_ref(self, core: "Core") -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        return None
+
+
+class StandMode(ModeState):
+    mode = Mode.STAND
+
+    def enter(self, core, tick):
+        core.motion_cmd.set_anchor(tick.motion.yaw)
+
+    def update(self, core, tick):
+        sch = core.scheduler
+        ready = core.t_engaged >= core.ramp_s and sch.is_standing and not sch.is_stopping and sch.stance.all()
+        if not ready:
+            return None
+        if core.hop_pending:
+            return Mode.JUMP
+        return Mode.START if np.linalg.norm(tick.motion.vel_heading) > EPSILON else None
+
+
+class StartMode(ModeState):
+    mode = Mode.START
+    tracks_command = True      # first swing targets already follow the command
+
+    def enter(self, core, tick):
+        core.com.begin_delay()
+        core.gait.start_walk(tick.motion.gait_speed, delay_s=core.start_delay_s)
+        core.feet.clear_planned()
+
+    def update(self, core, tick):
+        if core.hop_pending and abs(core.body_cmd.z_ref - core.body_cmd.z_cmd) < 1e-3:
+            return Mode.JUMP
+        return Mode.WALK if core.scheduler.start_in_s <= tick.dt else None
+
+    def exit(self, core, tick):
+        core.com.begin_walk()
+
+    def predict_com(self, core, tick, t_ahead):
+        return core.com_at(tick, t_ahead)[0]
+
+
+class WalkMode(ModeState):
+    mode = Mode.WALK
+    tracks_command = True
+
+    def enter(self, core, tick):
+        core.feet.set_anchor(tick.foot_w)
+
+    def update(self, core, tick):
+        core.com.step_walk(tick.dt, tick.motion.v_world, core.holding, tick.s0.pos[:2] - core._lean_p)
+        core.gait.update(tick.motion.moving, tick.motion.gait_speed)
+        sch = core.scheduler
+        return Mode.STAND if (sch.is_standing and sch.stance.all()) else None
+
+    def exit(self, core, tick):
+        core.com.stop()
+
+    def predict_com(self, core, tick, t_ahead):
+        return core.com_at(tick, t_ahead)[0]
+
+    def walk_ref(self, core):
+        return (core.com.ref_xy.copy(), core.com.v_ref.copy(), core.feet.anchor_w.copy())
+
+class JumpMode(ModeState):
+    mode = Mode.JUMP
+
+    def enter(self, core, tick):
+        core.hop_pending = False
+        core.hop.begin(core.body_cmd, core.lc.mass_kg, 1.2 * core.mpc.cfg.f_max,
+                tick.foot_w - tick.s0.pos, core.hop_push_g,
+                push_xy=core.hop_push_xy, yaw=tick.s0.yaw)
+
+    def update(self, core, tick):
+        sensor = core.touchdown.detector is not None
+        contact = core.touchdown.contact if sensor else None
+        core.hop.update(tick.dt, tick.s0, tick.foot_w - tick.s0.pos, contact)
+        return Mode.STAND if core.hop.done else None
+
+    def exit(self, core, tick):
+        core.engage()                      # restart the MPC force ramp from the landing pose
+
+    def apply(self, core, cmd):
+        core.hop.apply(cmd, core.lc, core.state)
+
+def make_modes():
+    return {m.mode: m for m in (StandMode(), StartMode(), WalkMode(), JumpMode())}

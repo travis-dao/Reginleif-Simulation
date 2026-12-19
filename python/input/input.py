@@ -1,41 +1,47 @@
-
+import os
 from dataclasses import dataclass
+
+from input.controller import ControllerInput
 from input.keyboard import KeyboardInput
-from math import hypot
+
 
 @dataclass
 class Input:
     x: float = 0.0
     y: float = 0.0
+    jump: bool = False
 
 
 class InputController:
-    MAX_INPUT_RATES = 10.0 # 1.0 -> 1 sec, 2 sec -> 0.5 sec
-    def __init__(self):
-        self.controls = KeyboardInput()
+    """Pick the input device with `device`:
+        "controller" - gamepad only (raises if none connected)
+        "keyboard"   - WASD / arrow keys only
+        "auto"       - gamepad if present, otherwise keyboard
+    Defaults to the INPUT_DEVICE environment variable, or "auto"."""
+
+    def __init__(self, device: str = "auto"):
+        device = (device or os.environ.get("INPUT_DEVICE", "auto")).lower()
+        if device == "keyboard":
+            self.controls = KeyboardInput()
+        elif device == "controller":
+            self.controls = ControllerInput()
+        elif device == "auto":
+            try:
+                self.controls = ControllerInput()
+            except RuntimeError as e:
+                print(f"[input] {e} Falling back to keyboard (WASD / arrows).")
+                self.controls = KeyboardInput()
+        else:
+            raise ValueError(f"Unknown input device: {device!r}")
         self.input_ = Input()
 
-    def update(self, dt_s, target: Input = None):
-        target_x, target_y = self.controls.get_axes()
-
-        if target is not None:
-            target_x, target_y = target
-
-        dx = target_x - self.input_.x
-        dy = target_y - self.input_.y
-        dist = hypot(dx, dy)
-        max_change = self.MAX_INPUT_RATES * dt_s
-
-        if dist > max_change and dist > 0.0:
-            scale = max_change / dist
-            dx *= scale
-            dy *= scale
-
-        self.input_.x += dx
-        self.input_.y += dy
-
     def get_input(self) -> Input:
+        self.input_.x, self.input_.y = self.controls.get_axes()
+        self.input_.jump = self.controls.get_jump()
         return self.input_
+
+    def get_jump_input(self) -> bool:
+        return self.controls.get_jump()
 
     def stop(self):
         self.controls.stop()
