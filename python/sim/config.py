@@ -2,7 +2,7 @@ SRC = "models/reginleif/reginleif.xml"
 DST = "models/reginleif/reginleif_sim.xml"
 
 START_HEIGHT = 0.5 # drop height
-STAND_HEIGHT = 0.07 # measure
+STAND_HEIGHT = 0.072 # measure
 
 # Terminate if the body tilts too far or falls too low.
 FALL_UP_Z = 0.5

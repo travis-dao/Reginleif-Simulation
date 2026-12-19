@@ -1,5 +1,5 @@
 # Behavior-clone the MPC: supervised obs -> action on the .npz files from gen_mpc_data.py.
-#   python python/rl/bc_pretrain.py --train_dir python/rl/data/mpc_train --val_dir python/rl/data/mpc --out python/rl/data/bc_actor.pt
+#   python python/rl/bc_pretrain.py --train_dir python/rl/data/mpc_train_relabeled --val_dir python/rl/data/mpc_relabeled --out python/rl/data/bc_actor.pt
 # The checkpoint is loaded into the rsl_rl PPO actor by train.py --bc_ckpt.
 import argparse
 import sys
@@ -34,7 +34,7 @@ def main():
     ap.add_argument("--train_dir", required=True)
     ap.add_argument("--val_dir", default=None, help="e.g. the fixed MPC test set; otherwise a random val_frac split is used")
     ap.add_argument("--out", default="python/rl/data/bc_actor.pt")
-    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu")
     args = ap.parse_args()
     bc, a = CFG["bc"], CFG["actor"]
 
