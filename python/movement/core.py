@@ -17,7 +17,7 @@ from .state.modes import Mode, ModeState, make_modes
 from .gait.contact_scheduler import ContactScheduler
 from .gait.gait_policy import GaitPolicy
 
-from .trajectory.planners import SwingPlanner
+from .trajectory.planners import SwingPlanner, SwingConfig
 from .trajectory.touchdown import TouchdownMonitor
 from .trajectory.swing_coordinator import SwingCoordinator, FootContext
 from .trajectory.hop import HopController, HopConfig
@@ -47,7 +47,7 @@ class CoreConfig:
     walk_accel_mps2: float = 0.5           # CoM reference acceleration limit while walking
     vel_limit_mps: float = 0.3           # clamp on the commanded speed
     walk_gait: str = "walk"
-    period_range_s: Tuple[float, float] = (0.8, 5.0)   # gait period limits (fast, slow)
+    period_range_s: Tuple[float, float] = (0.3, 5.0)   # gait period limits (fast, slow)
     ref_max_lag_m: float = 0.04          # WALK: the CoM reference may lead the measured CoM by at most this
     contact_detector: Optional[FootContactDetector] = None   # if given, call core.sense(data) every tick
 
@@ -69,7 +69,7 @@ class Core:
         self.start_delay_s = float(cfg.start_delay_s)
 
         # gait + trajectory
-        self.swing = SwingPlanner()
+        self.swing = SwingPlanner(SwingConfig(step_height_m=0.05, step_length_m=0.10))
         self.scheduler = ContactScheduler()
         self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s)
         self.com = CoMReference(walk_accel_mps2=cfg.walk_accel_mps2, max_lag_m=cfg.ref_max_lag_m)
@@ -160,6 +160,7 @@ class Core:
         self._engaged = True
 
     def estimate(self, dt_s: float, imu: ImuData) -> State:
+        self.estimator.cfg.touchdown_trust_s = self.scheduler.gait.trust_s
         self.state = self.estimator.update(dt_s, imu)
         return self.state
 
@@ -181,7 +182,7 @@ class Core:
         tick = self._begin_tick(dt_s) # frozen state for this dt
 
         self._update_mode(tick)
-        self.mpc.set_state_config(STAND_CONFIG if self.mode == Mode.STAND else WALK_CONFIG)
+        self.mpc.set_state_config(MPC_CONFIGS.get("stand" if self.mode == Mode.STAND else self.scheduler.gait.name, WALK_CONFIG))
         self._update_lean(tick.dt)
         self._lean_p = self.lean_xy(tick)
         self._update_foot_placement_cmd(tick)

@@ -8,8 +8,8 @@ from ..trajectory.planners import SwingPlanner
 
 
 class GaitPolicy:
-    """Commanded speed -> gait name and period. Core says how fast we want to go; this decides
-    what the scheduler should do about it."""
+    """Commanded speed -> gait name and period. Core says how fast we want to go;
+      this decides what the scheduler should do about it."""
 
     def __init__(self, scheduler: ContactScheduler, swing: SwingPlanner, walk_gait: str, period_range_s: Tuple[float, float]):
         """scheduler=ContactScheduler(), swing=SwingPlanner()"""
@@ -17,6 +17,7 @@ class GaitPolicy:
         self.swing = swing
         self.walk_gait = walk_gait
         self.period_range = (period_range_s[0], period_range_s[1])
+        self._period = 0.0
 
     def period(self, speed: float, latched: bool = False) -> float:
         """Walk-gait period for the given gait_speed [m/s].
@@ -28,6 +29,7 @@ class GaitPolicy:
         g = sch.gaits[self.walk_gait]
         if speed < EPSILON:
             return g.period_s
+        self._period = float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self.period_range))
         return float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self.period_range))
 
     def start_walk(self, speed: float, delay_s: float) -> None:

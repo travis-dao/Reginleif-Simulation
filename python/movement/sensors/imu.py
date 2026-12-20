@@ -21,10 +21,13 @@ class ImuData:
     valid: bool = True
     rpy_rad: np.ndarray = field(default_factory=lambda: np.zeros(3))      # ZYX roll, pitch, yaw
     gyro_rad_s: np.ndarray = field(default_factory=lambda: np.zeros(3))   # BODY frame
+    accel_m_s2: np.ndarray = field(default_factory=lambda: np.zeros(3))   # BODY frame, proper accel
 
 
 class Imu:
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, body_name: str, gyro_sensor: Optional[str] = None,):
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, body_name: str, 
+                 gyro_sensor: Optional[str] = None, 
+                 accel_sensor: Optional[str] = None):
         self.model = model
         self.data = data
 
@@ -43,6 +46,18 @@ class Imu:
 
             self.gyro_adr = model.sensor_adr[sid]
 
+        
+        self.accel_adr = None
+        if accel_sensor is not None:
+            sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, accel_sensor)
+            if sid < 0:
+                raise ValueError(f"Sensor '{accel_sensor}' not found in model")
+            if model.sensor_dim[sid] != 3:
+                raise ValueError(f"Accel sensor '{accel_sensor}' must have dimension 3")
+            self.accel_adr = model.sensor_adr[sid]
+
+        self.accel_m_s2 = np.zeros(3)
+
         self.target_angles_deg = np.zeros(3)
         self.gyro_dps = np.zeros(3)
         self.angles_deg = EulerAngles()
@@ -60,6 +75,22 @@ class Imu:
     def gyro(self) -> np.ndarray:
         """Angular velocity in the body frame, degrees/s."""
         return self.gyro_dps.copy()
+
+    def accel(self) -> np.ndarray:
+        """Proper acceleration in the body frame, m/s^2."""
+        return self.accel_m_s2.copy()
+
+    def _read_accel(self) -> np.ndarray:
+        if self.accel_adr is not None:
+            return np.asarray(self.data.sensordata[self.accel_adr:self.accel_adr + 3], dtype=float)
+
+        # Fallback: no sensor in the model. mj_objectAcceleration needs cacc,
+        # which is only filled by mj_rnePostConstraint when no acc-stage sensor exists.
+        mujoco.mj_rnePostConstraint(self.model, self.data)
+        acc = np.zeros(6)  # [angular, linear]
+        mujoco.mj_objectAcceleration(
+            self.model, self.data, mujoco.mjtObj.mjOBJ_BODY, self.body_id, acc, 1)  # local frame
+        return acc[3:].copy()
 
     # --------------------------------------------------------- angle helpers
 
@@ -95,6 +126,7 @@ class Imu:
             g_rad = vel[:3]
 
         self.gyro_dps = g_rad * RAD_TO_DEG
+        self.accel_m_s2 = self._read_accel()
 
     # --------------------------------------------------------------- update
 
@@ -111,7 +143,10 @@ class Imu:
         R_body = self.data.xmat[self.body_id].reshape(3, 3)          # body -> world
         gyro_body = self.data.qvel[vadr + 3:vadr + 6].copy()    # free-joint angular vel is body-frame
 
-        return ImuData(valid=True, rpy_rad=_rpy_zyx(R_body), gyro_rad_s=gyro_body)
+        return ImuData(valid=True,
+               rpy_rad=_rpy_zyx(R_body),
+               gyro_rad_s=gyro_body,
+               accel_m_s2=self._read_accel())
 
 
 def _rpy_zyx(R: np.ndarray) -> np.ndarray:

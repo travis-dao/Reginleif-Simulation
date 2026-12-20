@@ -51,19 +51,21 @@ def build():
     mpc = MPC(MPCConfig(
         dt=0.02, horizon=30,
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
-        f_min=0.0, f_max=float(G * mass / 4 * 2.3)
+        f_min=0.0, f_max=float(mass * G * 2.3 / 4)
     ))
+    MPC_CONFIGS["run"] = replace(RUN_CONFIG, f_max=mass * G * 1.0)
     # CoM offset in the body frame at the neutral pose (subtree CoM: matches the mass and inertia above)
     R_b = data.xmat[body_id].reshape(3, 3)
     c_body = R_b.T @ (data.subtree_com[body_id] - data.xpos[body_id])
     print("CoM offset in body frame [m]:", np.round(c_body, 4))
     lc = LegController(model, data, mass_kg=mass, com_offset_m=c_body, com_model=CoMModel(model, body_id))
-    imu = Imu(model, data, "base_link")
+    imu = Imu(model, data, "base_link", gyro_sensor="imu_ang_vel", accel_sensor="imu_lin_acc")
     contact_detector = FootContactDetector(model)
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
-    core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector))
+    core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
+                           vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector, walk_gait="walk"))
 
     # start the estimator at the known spawn pose
     # (state.pos is the CoM, so initialise it at the CoM, not the body origin)
@@ -113,7 +115,9 @@ def sim():
                     z_des=core.body_cmd.z_ref,
                     f_world=core.mpc_runner._f_world,
                     joint_damp=lc._damp_scale,
-                    max_tau=np.round(np.abs(lc.last_tau_raw).max(), 3)
+                    max_tau=np.round(np.abs(lc.last_tau_raw).max(), 3),
+                    accel_z=imu.accel_m_s2[2], # should be ~9.81
+                    period=core.gait._period
                 )
 
                 # Engage MPC once the robot has settled.
@@ -126,31 +130,34 @@ def sim():
 
                         print(f"MPC engaged at t={data.time:.2f}s, z0={z0:.3f} m")
                         print(f"Base height: {data.xpos[body_id][2]:.3f} m")
+                        print(f"Max MPC force: {core.mpc.f_max}")
 
                 if mpc_active:
                     # walk test: starts once the MPC is fully ramped in (Core also waits for this)
                     if lc.cmd.force_ramp >= 1.0:
+                        # print(f"{core.touchdown.force_n}")
+                        # print(f"{core.scheduler.late}") # results -> front legs are late
                         if t_ready is None:
                             t_ready = data.time
 
                         # WALK TESTING
-                        # if t_walk is None and data.time - t_ready > WALK_DELAY_S:
-                        #     core.set_velocity(WALK_VEL, 0.1)      # STAND -> PUSH -> WALK
-                        #     t_walk = data.time
-                        #     print(f"t={data.time:.2f} walk command {WALK_VEL}")
-                        #     dist.random_pushes(mag_range=(40, 50), interval=[0.5], duration=0.2)
-                        # elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
-                        #     core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
-                        #     walk_stopped = True
-                        #     print(f"t={data.time:.2f} stop command")
-                        #     dist.stop_random()
+                        if t_walk is None and data.time - t_ready > WALK_DELAY_S:
+                            core.set_velocity(WALK_VEL, 0.0)      # STAND -> PUSH -> WALK
+                            t_walk = data.time
+                            print(f"t={data.time:.2f} walk command {WALK_VEL}")
+                            # dist.random_pushes(mag_range=(20, 40), interval=[0.5], duration=0.2)
+                        elif t_walk is not None and not walk_stopped and data.time - t_walk > WALK_TIME_S:
+                            core.set_velocity((0.0, 0.0))    # gait stops, then WALK -> STAND
+                            walk_stopped = True
+                            print(f"t={data.time:.2f} stop command")
+                            # dist.stop_random()
                         
                         # JUMP TESTING
-                        if input.jump and data.time - t_ready > 1.0 and core.hop.phase == HopPhase.DONE:
-                            print(f"requesting hop")
-                            dir = np.array([input.y, -input.x]) / np.sqrt(2) # back right
-                            core.request_hop(1.3, push_xy=150.0 * dir)
-                            t_hop = data.time
+                        # if input.jump and data.time - t_ready > 1.0 and core.hop.phase == HopPhase.DONE:
+                        #     print(f"requesting hop")
+                        #     dir = np.array([input.y, -input.x]) / np.sqrt(2) # back right
+                        #     core.request_hop(1.3, push_xy=150.0 * dir)
+                        #     t_hop = data.time
 
                         # TURN TESTING
                         # core.set_velocity((0.0, 0.0), yaw_rate=-input.x * YAW_RATE)
@@ -203,7 +210,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep if core.mode.name != "JUMP" else sleep * 1)
+                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
     finally:
         state_visualizer.close()
         input_controller.stop()

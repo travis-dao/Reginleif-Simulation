@@ -18,7 +18,7 @@ import osqp
 import scipy.sparse as sp
 
 from ..util.const import G
-from .config import StateMpcConfig
+from .config import StateMPCConfig
 
 # ----------------------------------------------------------------------------
 # srb_model
@@ -182,6 +182,8 @@ class MPC:
                 self.lb[row:row + PYRAMID_ROWS] = -INF
                 self.ub[row:row + PYRAMID_ROWS] = 0.0
 
+        self.f_max = self.cfg.f_max          # active force limit; cfg.f_max stays the hardware cap (HopController reads it)
+        self._applied_cfg = None
         # constant weights
         self.L_diag = np.tile(np.asarray(self.cfg.Q_diag, dtype=float), N)
         self.K_diag = np.full(NU * N, self.cfg.R_weight)
@@ -204,7 +206,12 @@ class MPC:
         self.solver_initialized = False
         self._solver = None
 
-    def set_state_config(self, cfg: StateMpcConfig) -> None:
+    def set_state_config(self, cfg: StateMPCConfig) -> None:
+        if cfg is self._applied_cfg:         # called every tick; the D matrices below are expensive
+            return
+        self._applied_cfg = cfg
+        self.f_max = self.cfg.f_max if cfg.f_max is None else float(cfg.f_max)
+
         # Q_diag weights
         self.cfg.Q_diag = cfg.Q_diag
         self.L_diag = np.tile(np.asarray(cfg.Q_diag, dtype=float), self.N)
@@ -259,7 +266,7 @@ class MPC:
             for j in range(NUM_LEGS):
                 r = CONSTRAINTS_PER_FOOT * (NUM_LEGS * i + j) + PYRAMID_ROWS
                 if p.contact[i][j]:
-                    self.lb[r], self.ub[r] = self.cfg.f_min, self.cfg.f_max
+                    self.lb[r], self.ub[r] = self.cfg.f_min, self.f_max
                 else:  # swing: fz pinned to 0 (pyramid then forces fx = fy = 0)
                     self.lb[r], self.ub[r] = 0.0, 0.0
 
