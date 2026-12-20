@@ -5,10 +5,10 @@ from dataclasses import dataclass, replace
 
 @dataclass
 class StateMPCConfig:
-    Q_diag: np.ndarray # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
-    R_weight: float
-    W: float
-    f_max: Optional[float] = None      # per-foot normal force limit [N]; None -> MPCConfig.f_max
+    Q_diag: np.ndarray                  # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
+    R_weight: float                     # higher = lower GRF
+    W: float                            # higher = smoother force
+    f_max: Optional[float] = None       # per-foot normal force limit [N]; None -> MPCConfig.f_max
 
 STAND_CONFIG = StateMPCConfig(
     np.array([20, 30, 50,
@@ -21,11 +21,11 @@ STAND_CONFIG = StateMPCConfig(
 
 WALK_CONFIG = StateMPCConfig(
     np.array([10, 30, 100,
-              1, 1, 50,
+              10, 10, 50,
               1, 1, 1,
-              100, 5, 30,
+              50, 5, 30,
               0]),
-    1e-6, 2e-3
+    1e-5, 2e-3
 )
 # Same weights as walking; two feet carry the body at duty ~0.5, so f_max must come up (set it where the mass is known):
 #   MPC_CONFIGS["run"] = replace(RUN_CONFIG, f_max=1.0 * G * mass)

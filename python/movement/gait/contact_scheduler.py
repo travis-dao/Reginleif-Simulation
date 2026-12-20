@@ -67,12 +67,12 @@ def min_feet_down(gait: GaitParams, n: int = 720) -> int:
 
 GAITS: Dict[str, GaitParams] = {
     "stand": GaitParams("stand", 1.0, 1.0, (0.0, 0.0, 0.0, 0.0)),
-    "walk": GaitParams("walk", 1.20, 0.75, (0.75, 0.25, 0.5, 0.0)),
+    "walk": GaitParams("walk", 1.4, 0.75, sequential_offsets(0.75)),
     # Fast sequential gait with no flight phase. PLACEHOLDER period; take it from the Stage-0 math.
     # Keep duty >= 0.5: with quarter-cycle spacing that guarantees two feet down at all times
     # (0.45 would give single-support instants about 20% of the cycle, which no force can stabilise in roll AND pitch).
-    "run": GaitParams("run", 0.50, 0.55, sequential_offsets(0.55), event_driven_td=True, trust_s=0.03,
-                      min_swing_frac=0.7, max_late_s=0.05),
+    "run": GaitParams("run", 1.0, 0.70, sequential_offsets(0.70), event_driven_td=True, trust_s=0.03,
+                      min_swing_frac=0.8, max_late_s=0.05),
 }
 
 

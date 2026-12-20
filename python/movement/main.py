@@ -24,12 +24,12 @@ START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + 1      # includes ankle
 
 # walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
 # x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
-WALK_VEL = (0.07, 0.0)
+WALK_VEL = (0.12, 0.0)
 YAW_RATE = np.deg2rad(40.0)   # rad/s at full stick
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 6.0
 
-START_DELAY_S = 0.25
+START_DELAY_S = 0.4
 VEL_LIMIT = 0.3
 
 
@@ -51,7 +51,7 @@ def build():
     mpc = MPC(MPCConfig(
         dt=0.02, horizon=30,
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
-        f_min=0.0, f_max=float(mass * G * 2.3 / 4)
+        f_min=0.0, f_max=float(mass * G * 2.5 / 4)
     ))
     MPC_CONFIGS["run"] = replace(RUN_CONFIG, f_max=mass * G * 1.0)
     # CoM offset in the body frame at the neutral pose (subtree CoM: matches the mass and inertia above)
@@ -117,7 +117,9 @@ def sim():
                     joint_damp=lc._damp_scale,
                     max_tau=np.round(np.abs(lc.last_tau_raw).max(), 3),
                     accel_z=imu.accel_m_s2[2], # should be ~9.81
-                    period=core.gait._period
+                    period=core.gait._period,
+                    com_lag=core.com.lag,
+                    swing_err=np.round(core.swing_err.max(), 3)
                 )
 
                 # Engage MPC once the robot has settled.
@@ -137,6 +139,7 @@ def sim():
                     if lc.cmd.force_ramp >= 1.0:
                         # print(f"{core.touchdown.force_n}")
                         # print(f"{core.scheduler.late}") # results -> front legs are late
+                        # print(f"{core.swing_err}")
                         if t_ready is None:
                             t_ready = data.time
 

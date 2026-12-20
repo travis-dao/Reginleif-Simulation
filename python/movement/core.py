@@ -48,7 +48,7 @@ class CoreConfig:
     vel_limit_mps: float = 0.3           # clamp on the commanded speed
     walk_gait: str = "walk"
     period_range_s: Tuple[float, float] = (0.3, 5.0)   # gait period limits (fast, slow)
-    ref_max_lag_m: float = 0.04          # WALK: the CoM reference may lead the measured CoM by at most this
+    ref_max_lag_m: float = 0.02          # WALK: the CoM reference may lead the measured CoM by at most this
     contact_detector: Optional[FootContactDetector] = None   # if given, call core.sense(data) every tick
 
 
@@ -69,7 +69,7 @@ class Core:
         self.start_delay_s = float(cfg.start_delay_s)
 
         # gait + trajectory
-        self.swing = SwingPlanner(SwingConfig(step_height_m=0.05, step_length_m=0.10))
+        self.swing = SwingPlanner(SwingConfig(step_height_m=0.05, step_length_m=0.12, max_step_m=0.15))
         self.scheduler = ContactScheduler()
         self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s)
         self.com = CoMReference(walk_accel_mps2=cfg.walk_accel_mps2, max_lag_m=cfg.ref_max_lag_m)
@@ -91,8 +91,8 @@ class Core:
         self.mode = Mode.STAND                          # current mode
         self._state: ModeState = self._modes[self.mode] # mode -> move_ state
 
-        self.lean_m = 0.015           # forward CoM offset while walking [m]
-        self.lean_rate_mps = 0.05     # how fast the lean ramps in/out [m/s]
+        self.lean_m = 0.025           # forward CoM offset while walking [m]
+        self.lean_rate_mps = 0.5     # how fast the lean ramps in/out [m/s]
         self._lean = 0.0              # current lean, heading-x [m]
         self._lean_p = np.zeros(2)    # current lean, world xy (set each tick)
 

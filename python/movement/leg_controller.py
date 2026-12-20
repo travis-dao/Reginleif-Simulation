@@ -81,13 +81,13 @@ class LegController:
         self.kd_hold = 5.0                   # N s/m
         self.kp_swing = 500.0                # N/m   swing foot tracking (tune up if the foot lags)
         self.kd_swing = 5.0                  # N s/m
-        self.kp_walk = 300.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
+        self.kp_walk = 200.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
         self.kp_walk_z = 400.0               # N/m   walking stance z: legs hold the reference height / attitude
         self.walk_err_max_m = 0.05           # per-axis clamp on the walking-stance position error
-        self.kd_joint = 0.6                 # walk/stand value; tune until body no longer oscillating
+        self.kd_joint = 0.60                 # walk/stand value; tune until body no longer oscillating
         self._damp_scale = 1.0               # slewed copy
         self.damp_slew_per_s = 20.0          # avoid torque steps at mode switches
-        self.tau_max_nm = MAX_TORQUE                # should match motor max torque
+        self.tau_max_nm = MAX_TORQUE         # should match motor max torque
         self.gravity_comp = True             # data.qfrc_bias (sim only; model it on hardware)
 
         self._state = State()
@@ -96,6 +96,8 @@ class LegController:
         self._foot_lf = [FK.solve_servo(i, self.driver.get_angles(i), BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM, ANKLE_LENGTH_MM) for i in range(4)]
         self.last_tau = np.zeros((4, 3))
         self.last_tau_raw = np.zeros((4, 3))
+
+        self.f_floor_n = 2.0                 # min ground normal force on a stance foot [N], guard againt hovering feet (0 N) from MPC
 
     # --------------------------- queries ---------------------------
     def stance_flags(self) -> List[bool]:
@@ -185,7 +187,12 @@ class LegController:
             lim = self.walk_err_max_m
 
         e = np.clip(p_des - p, -lim, lim)
-        return F_ff + kp * e + kd * (v_des - v)
+        F = F_ff + kp * e + kd * (v_des - v)
+
+        # the ground can only push: ground normal = -F_w[2] must stay >= f_floor
+        F_w = R_bw @ F
+        F_w[2] = min(F_w[2], -self.f_floor_n)
+        return R_bw.T @ F_w
 
     def _swing_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         """Cartesian PD in the body frame toward the world-frame swing reference.
