@@ -69,7 +69,7 @@ class Core:
         self.start_delay_s = float(cfg.start_delay_s)
 
         # gait + trajectory
-        self.swing = SwingPlanner(SwingConfig(step_height_m=0.05, step_length_m=0.11, max_step_m=0.13))
+        self.swing = SwingPlanner()
         self.scheduler = ContactScheduler()
         self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s)
         self.com = CoMReference(walk_accel_mps2=cfg.walk_accel_mps2, max_lag_m=cfg.ref_max_lag_m)

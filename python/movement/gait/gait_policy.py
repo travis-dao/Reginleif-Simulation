@@ -17,7 +17,7 @@ class GaitPolicy:
         self.swing = swing
         self.walk_gait = walk_gait
         self.period_range = (period_range_s[0], period_range_s[1])
-        self._period = 0.0
+        self._period = -1.0
 
     def period(self, speed: float, latched: bool = False) -> float:
         """Walk-gait period for the given gait_speed [m/s].
@@ -26,11 +26,11 @@ class GaitPolicy:
         sch = self.scheduler
         if latched and sch.gait.name == self.walk_gait:
             return sch.period_s
-        g = sch.gaits[self.walk_gait]
         if speed < EPSILON:
-            return g.period_s
+            return float(self.period_range[1])
+        g = sch.gaits[self.walk_gait]
         self._period = float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self.period_range))
-        return float(np.clip(self.swing.cfg.step_length_m / speed / g.duty, *self.period_range))
+        return self._period
 
     def start_walk(self, speed: float, delay_s: float) -> None:
         """Pick the period and schedule the first liftoff"""

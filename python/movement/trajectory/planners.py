@@ -48,21 +48,21 @@ from typing import Optional, Tuple
 import numpy as np
 
 from ..util.math import bump, minjerk
+from ..config import *
 
 
 # =============================================================================== swing
 @dataclass
 class SwingConfig:
-    step_height_m: float = 0.06      # peak foot clearance above the straight start->end line
-    step_length_m: float = 0.08      # nominal stride (landing -> liftoff, body frame); sets the gait period
-    max_step_m: float = 0.14         # max horizontal distance of the target from the neutral foot
-    k_raibert_s: float = 0.06        # velocity-error foot placement gain [s]
+    step_height_m: float = STEP_HEIGHT_M      # peak foot clearance above the straight start->end line
+    step_length_m: float = STEP_LENGTH_M      # nominal stride (landing -> liftoff, body frame); sets the gait period
+    max_step_m: float = MAX_STEP_LENGTH_M     # max horizontal distance of the target from the neutral foot
+    k_raibert_s: float = 0.06                 # velocity-error foot placement gain [s]
 
 
 class SwingPlanner:
     XY_DONE = 0.85    # over the landing spot from here on
     APEX = 0.50       # highest point
-    HOVER_M = 0.010   # height above the final target when XY finishes
 
     def __init__(self, cfg: SwingConfig = SwingConfig()):
         self.cfg = cfg
@@ -92,8 +92,7 @@ class SwingPlanner:
         self.active[i] = False
 
     # ------------------------------------------------------------ sampling
-    def sample(self, i: int, s: float) -> Tuple[np.ndarray, np.ndarray]:
-        """World-frame foot position and velocity at swing progress s."""
+    def sample(self, i, s):
         s = float(np.clip(s, 0.0, 1.0))
         start, end = self.start[i], self.target[i]
         p, v = start.copy(), np.zeros(3)
@@ -104,13 +103,10 @@ class SwingPlanner:
         v[:2] = d * db / self.XY_DONE
 
         apex = max(start[2], end[2]) + self.cfg.step_height_m
-        hover = end[2] + self.HOVER_M
         if s < self.APEX:
             s0, s1, z0, z1 = 0.0, self.APEX, start[2], apex
-        elif s < self.XY_DONE:
-            s0, s1, z0, z1 = self.APEX, self.XY_DONE, apex, hover
         else:
-            s0, s1, z0, z1 = self.XY_DONE, 1.0, hover, end[2]
+            s0, s1, z0, z1 = self.APEX, 1.0, apex, end[2]
         b, _, db, _ = minjerk((s - s0) / (s1 - s0))
         p[2] = z0 + (z1 - z0) * b
         v[2] = (z1 - z0) * db / (s1 - s0)

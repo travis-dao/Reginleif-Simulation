@@ -24,13 +24,13 @@ START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + 1      # includes ankle
 
 # walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
 # x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
-WALK_VEL = (0.22, 0.0)
+WALK_VEL = (WALK_SPEED_M, 0)
 YAW_RATE = np.deg2rad(40.0)   # rad/s at full stick
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 6.0
 
 START_DELAY_S = 0.6
-VEL_LIMIT = 0.3
+VEL_LIMIT = 0.5
 
 
 def build():
@@ -65,7 +65,8 @@ def build():
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
     core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
-                           vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector, walk_gait="run"))
+                           vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector, 
+                           walk_gait="walk" if WALK_VEL[0] == WALK_SPEED_M else "run"))
 
     # start the estimator at the known spawn pose
     # (state.pos is the CoM, so initialise it at the CoM, not the body origin)
@@ -218,7 +219,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 10)
+                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
     finally:
         state_visualizer.close()
         input_controller.stop()

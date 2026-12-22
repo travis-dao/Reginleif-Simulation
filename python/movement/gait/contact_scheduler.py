@@ -10,6 +10,7 @@ are only ever started from "stand" (all feet down), so the start is always suppo
 Gait speed:  set_period(T)  changes the cycle period (faster / slower gait). The new period is
 latched at the next phase wrap (phase 0), where no leg is mid-swing, so swing durations never
 change under a swing in progress. Starting from stand applies it immediately.
+Gaits have no default period: set_period() must be called before the first gait is started.
 
 Switching gaits:  set_gait(name)
     stand -> X : starts immediately at phase 0.
@@ -48,7 +49,6 @@ FL, FR, BR, BL = range(4)
 @dataclass(frozen=True)
 class GaitParams:
     name: str
-    period_s: float
     duty: float                        # stance fraction of the cycle, per leg
     offsets: Tuple[float, float, float, float]   # phase offsets (FL, FR, BR, BL)
     trust_s: float = 0.05              # estimator: foot trust ramp after touchdown [s]
@@ -75,11 +75,12 @@ def min_feet_down(gait: GaitParams, n: int = 720) -> int:
     return int(min((((p + off) % 1.0) < gait.duty).sum() for p in (np.arange(n) + 0.5) / n))
 
 
+STAND_PERIOD_S = 1.0   # any positive value
+
 GAITS: Dict[str, GaitParams] = {
-    "stand": GaitParams("stand", 1.0, 1.0, (0.0, 0.0, 0.0, 0.0)),
-    # walk: the next leg lifts exactly when this one lands, so a late foot must park the clock at once
-    "walk": GaitParams("walk", 1.4, 0.75, (0.75, 0.25, 0.5, 0.0), max_late_s=0.0),
-    "run": GaitParams("run", 1.2, 0.70, skewed_offsets(0.70, guard=0.01),
+    "stand": GaitParams("stand", 1.0, (0.0, 0.0, 0.0, 0.0)),
+    "walk": GaitParams("walk", 0.75, (0.75, 0.25, 0.5, 0.0), max_late_s=0.0),
+    "run": GaitParams("run", 0.70, skewed_offsets(0.70, guard=0.01),
                       trust_s=0.03, max_late_s=0.05),
 }
 
@@ -96,7 +97,7 @@ class ContactScheduler:
         self.awaiting = np.zeros(4, dtype=bool)       # late legs past max_late_s: the scheduler is parked on them
         self._stopping = False                        # WALK -> STAND
         self._pending: Optional[str] = None           # gait to start once the stop completes (None = just stand)
-        self._period = self.gait.period_s             # period in use [s]
+        self._period = STAND_PERIOD_S                 # period in use [s]
         self._period_cmd: Optional[float] = None      # requested period, latched at phase wrap
         self._delay = 0.0                             # remaining start delay [s]; all legs stay in stance until it runs out
         self.late = np.zeros(4, dtype=bool)           # legs past their scheduled touchdown without confirmed contact (includes parked legs)
@@ -198,7 +199,7 @@ class ContactScheduler:
             self.gait, self.phase = self.gaits["stand"], 0.0   # switch to stand and reset the phase
             self._skip[:] = False
             self._t_late[:] = 0.0
-            self._period, self._period_cmd = self.gaits["stand"].period_s, None   # stand's period; drop any pending period request
+            self._period = STAND_PERIOD_S             # keep _period_cmd: a queued gait needs it
             if next is not None:                      # a follow-up gait was queued (X -> Y)
                 self._start(next)                     # start it from the fresh stand
         return self.stance                            # effective contact state after this tick
@@ -279,12 +280,14 @@ class ContactScheduler:
         g = self.gaits[name]
         if min_feet_down(g) < 1:
             raise ValueError(f"gait '{name}' has instants with no foot down; flight phases are not supported")
+        if self._period_cmd is None:
+            raise ValueError("call set_period() before starting a gait")
         self.gait = g                                 # activate the new gait
         self.phase = 0.0                              # always start at phase 0
         # legs the schedule has mid-swing at phase 0 (duty < 0.75 puts some there) stay down until their first
         # nominal stance; the gait runs from 4 feet down without a transition gait
         self._skip = (np.asarray(g.offsets) % 1.0) > g.duty + 1e-9
         self._delay = max(float(delay_s), 0.0)        # optional start delay, never negative
-        self._period = self._period_cmd if self._period_cmd is not None else self.gait.period_s
+        self._period = self._period_cmd
         self._stopping, self._pending = False, None   # clear any stop state
         self._t_late[:] = 0.0

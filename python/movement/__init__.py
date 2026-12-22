@@ -21,3 +21,5 @@ from .util.leg_config import *
 from .util.frame import *
 from .util.math import *
 from .util.const import *
+
+from .config import *
