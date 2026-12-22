@@ -37,7 +37,6 @@ def build():
     util.build_sim_xml(src=config.SRC, dst=config.DST, start_height=START_HEIGHT)
 
     model = mujoco.MjModel.from_xml_path(config.DST)
-
     data = mujoco.MjData(model)
 
     mujoco.mj_resetData(model, data)
@@ -57,19 +56,14 @@ def build():
     # CoM offset in the body frame at the neutral pose (subtree CoM: matches the mass and inertia above)
     R_b = data.xmat[body_id].reshape(3, 3)
     c_body = R_b.T @ (data.subtree_com[body_id] - data.xpos[body_id])
-    print("CoM offset in body frame [m]:", np.round(c_body, 4))
     lc = LegController(model, data, mass_kg=mass, com_offset_m=c_body, com_model=CoMModel(model, body_id))
     imu = Imu(model, data, "base_link", gyro_sensor="imu_ang_vel", accel_sensor="imu_lin_acc")
     contact_detector = FootContactDetector(model)
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
-    # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
     core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
                            vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector, 
                            walk_gait="walk" if WALK_VEL[0] == WALK_SPEED_M else "run"))
-
-    # start the estimator at the known spawn pose
-    # (state.pos is the CoM, so initialise it at the CoM, not the body origin)
     core.reset(data.subtree_com[body_id].copy(), np.zeros(3), imu.read())
 
     return model, data, body_id, core, lc, imu
@@ -97,6 +91,7 @@ def sim():
     fault_reported = False
     hop_log = []
     push_dbg = []
+    was_two = False
 
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
@@ -174,8 +169,25 @@ def sim():
                     core.sense(data)                         # measured foot contact -> touchdown gate
                     prog = core.scheduler.swing_progress()      # before core.update(dt)
                     core.update(dt)
-                    for i in np.flatnonzero(core.scheduler.touchdown):
-                        print(i, round(float(prog[i]), 2), bool(core.touchdown.contact[i]))
+                    # for i in np.flatnonzero(core.scheduler.touchdown):
+                    #     print(i, round(float(prog[i]), 2), bool(core.touchdown.contact[i]))
+                    st = np.flatnonzero(core.scheduler.stance)
+                    two = len(st) == 2
+                    if two:
+                        f = foot_pos_world(core.state, core.lc.foot_pos_body_m())
+                        u = f[st[1], :2] - f[st[0], :2]
+                        n = np.array([-u[1], u[0]]) / np.linalg.norm(u)
+                        h = np.array([np.cos(core.state.yaw), np.sin(core.state.yaw)])
+                        n = n if n @ h > 0 else -n
+                        ahead = n @ (data.subtree_com[body_id][:2] - f[st[0], :2])
+                        last = (st.tolist(), ahead)
+                    if two and not was_two:
+                        print(f"t={data.time:.3f} START feet={st.tolist()} ahead={ahead*1000:+.1f}mm "
+                            f"pitch={np.rad2deg(core.state.pitch):+.1f} lag={core.com.lag*1000:.1f}")
+                    elif was_two and not two:
+                        print(f"t={data.time:.3f} END   feet={last[0]} ahead={last[1]*1000:+.1f}mm "
+                            f"pitch={np.rad2deg(core.state.pitch):+.1f} lag={core.com.lag*1000:.1f}")
+                    was_two = two
 
                     if core.mode.name == "JUMP":
                         hop_log.append((data.time, data.subtree_com[body_id][2], data.xpos[body_id][2],

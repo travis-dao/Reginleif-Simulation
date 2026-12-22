@@ -57,7 +57,7 @@ class SwingConfig:
     step_height_m: float = STEP_HEIGHT_M      # peak foot clearance above the straight start->end line
     step_length_m: float = STEP_LENGTH_M      # nominal stride (landing -> liftoff, body frame); sets the gait period
     max_step_m: float = MAX_STEP_LENGTH_M     # max horizontal distance of the target from the neutral foot
-    k_raibert_s: float = 0.06                 # velocity-error foot placement gain [s]
+    k_raibert_s: float = 0.0                 # velocity-error foot placement gain [s]
 
 
 class SwingPlanner:

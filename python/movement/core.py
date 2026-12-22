@@ -92,6 +92,8 @@ class Core:
         self._state: ModeState = self._modes[self.mode] # mode -> move_ state
 
         self.lean_m = 0.020           # forward CoM offset while walking [m]
+        self.mpc_ref_follow = 0.0     # 0 = MPC only sees where the body should move over the horizon (vel tracker w/ pos err removed)
+                                      # 1 = MPC pulls the body toward the integrated reference
         self.lean_rate_mps = 0.08     # how fast the lean ramps in/out [m/s]
         self._lean = 0.0              # current lean, heading-x [m]
         self._lean_p = np.zeros(2)    # current lean, world xy (set each tick)
@@ -290,6 +292,15 @@ class Core:
         self._lean += float(np.clip(target - self._lean, -step, step))
 
     def com_mpc_at(self, tick: Tick, t_ahead: float):
-        """MPC reference = walk reference + a constant lean. com_at / _predict_com stay lean-free."""
+        """MPC reference.
+        WALK: the reference's planned displacement from now, applied at the measured CoM, so lag is
+        invisible to the MPC and it tracks velocity. mpc_ref_follow brings back a soft pull toward the
+        integrated reference. The lean is not added here (it lives in the leg springs and foot placement).
+        Other modes: unchanged (the lean is 0 outside WALK)."""
         pos, vel = self.com_at(tick, t_ahead)
-        return pos + self.lean_xy(tick), vel
+        if self.mode != Mode.WALK:
+            return pos + self.lean_xy(tick), vel
+        p0, _ = self.com_at(tick, 0.0)
+        body = tick.s0.pos[:2]
+        a = self.mpc_ref_follow
+        return body + a * (p0 - body) + (pos - p0), vel

@@ -32,7 +32,7 @@ class SwingCoordinator:
     FootContext; this decides *where*. It never imports or calls back into Core.
     """
 
-    def __init__(self, scheduler, swing, touchdown, lc, walk_gait: str, mpc_dt: float):
+    def __init__(self, scheduler, swing, touchdown, lc, walk_gait: str, mpc_dt: float, vel_filter_tau_s: float = 0.2):
         self.scheduler = scheduler
         self.swing = swing
         self.touchdown = touchdown
@@ -47,14 +47,19 @@ class SwingCoordinator:
         # per tick: |swing ref - foot| (world) [m], 0 if not swinging
         self.swing_err = np.zeros(NUM_LEGS)
 
-    # ------------------------------------------------------------------ state Core pokes
+        # vel filter
+        self._vel_tau = vel_filter_tau_s
+        self._v_filt = np.zeros(2)       # low-passed CoM velocity (world xy) used for the Raibert term
+        self._v_filt_init = False
+
+    # ---------------------------------- state Core pokes ----------------------------------
     def clear_planned(self) -> None:
         self.planned[:] = False
 
     def set_anchor(self, foot_w: np.ndarray) -> None:
         self.anchor_w = foot_w.copy()
 
-    # ------------------------------------------------------------------ planning
+    # ---------------------------------- planning ----------------------------------
     def _plan_swing(self, tick, ctx: FootContext, i: int, T_swing: float, T_stance: float, t_td: float) -> None:
         """Plan leg i's swing (start, Raibert target, ground z). t_td = time until touchdown."""
         others = [j for j in np.flatnonzero(self.scheduler.stance) if j != i]
@@ -65,8 +70,11 @@ class SwingCoordinator:
         R_mid = np.array([[c, -s], [s, c]])
         hip_xy = ctx.com_pred(t_mid) + R_mid @ self.lc.nominal_foot_body_m(i)[:2]
 
-        # the hip is already at mid-stance, so drop the feed-forward term:
-        self.swing.begin(i, tick.foot_w[i], hip_xy, tick.s0.linear_vel[:2], z_g - self.touchdown.cfg.overshoot_m, T_swing, T_stance=0.0)
+        # positive if actual vel > command vel
+        # print(f"{self.swing.target[i, :2] - hip_xy} | vel err = {self._v_filt - tick.motion.vel_heading}")
+
+        # with filtered vel
+        self.swing.begin(i, tick.foot_w[i], hip_xy, self._v_filt, z_g - self.touchdown.cfg.overshoot_m, T_swing, T_stance=0.0)
         self.planned[i] = True
 
     def announce_targets(self, tick, ctx: FootContext, landing: List[Optional[int]]) -> FootPlan:
@@ -84,9 +92,10 @@ class SwingCoordinator:
                 self.swing.announce(i)
         return FootPlan(planned=self.planned.copy(), target=np.array(self.swing.target, copy=True))
 
-    # ------------------------------------------------------------------ per tick
+    # ---------------------------------- per tick ----------------------------------
     def update(self, tick, ctx: FootContext) -> Tuple[np.ndarray, np.ndarray]:
         """Returns (p_ref, v_ref) in world; only meaningful for legs that are in swing."""
+        self._track_velocity(tick.s0.linear_vel[:2], tick.dt)
         for i in np.flatnonzero(self.scheduler.touchdown):          # swing finished (contact confirmed)
             self.swing.end(i)
             self.planned[i] = False
@@ -115,3 +124,11 @@ class SwingCoordinator:
                 p_ref[i], v_ref[i] = self.swing.sample(i, prog[i])
             self.swing_err[i] = float(np.linalg.norm(p_ref[i] - tick.foot_w[i]))
         return p_ref, v_ref
+
+    # ---------------------------------- tracking ----------------------------------
+    def _track_velocity(self, v_xy: np.ndarray, dt: float) -> None:
+        v = np.asarray(v_xy, dtype=float)
+        if not self._v_filt_init:
+            self._v_filt, self._v_filt_init = v.copy(), True
+            return
+        self._v_filt += (dt / (self._vel_tau + dt)) * (v - self._v_filt)

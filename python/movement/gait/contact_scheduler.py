@@ -80,7 +80,7 @@ STAND_PERIOD_S = 1.0   # any positive value
 GAITS: Dict[str, GaitParams] = {
     "stand": GaitParams("stand", 1.0, (0.0, 0.0, 0.0, 0.0)),
     "walk": GaitParams("walk", 0.75, (0.75, 0.25, 0.5, 0.0), max_late_s=0.0),
-    "run": GaitParams("run", 0.70, skewed_offsets(0.70, guard=0.01),
+    "run": GaitParams("run", 0.65, skewed_offsets(0.65, guard=0.01),
                       trust_s=0.03, max_late_s=0.05),
 }
 
