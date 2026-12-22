@@ -24,12 +24,12 @@ START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + 1      # includes ankle
 
 # walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
 # x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
-WALK_VEL = (0.12, 0.0)
+WALK_VEL = (0.22, 0.0)
 YAW_RATE = np.deg2rad(40.0)   # rad/s at full stick
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 6.0
 
-START_DELAY_S = 0.4
+START_DELAY_S = 0.6
 VEL_LIMIT = 0.3
 
 
@@ -65,7 +65,7 @@ def build():
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     # Until then z_ref == z_neutral == 0, so the leg controller applies no height offset.
     core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
-                           vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector, walk_gait="walk"))
+                           vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector, walk_gait="run"))
 
     # start the estimator at the known spawn pose
     # (state.pos is the CoM, so initialise it at the CoM, not the body origin)
@@ -118,8 +118,9 @@ def sim():
                     max_tau=np.round(np.abs(lc.last_tau_raw).max(), 3),
                     accel_z=imu.accel_m_s2[2], # should be ~9.81
                     period=core.gait._period,
-                    com_lag=core.com.lag,
-                    swing_err=np.round(core.swing_err.max(), 3)
+                    com_lag_x=core.com.lag_x,
+                    swing_err=np.round(core.swing_err.max(), 3),
+                    lean=core._lean
                 )
 
                 # Engage MPC once the robot has settled.
@@ -140,6 +141,7 @@ def sim():
                         # print(f"{core.touchdown.force_n}")
                         # print(f"{core.scheduler.late}") # results -> front legs are late
                         # print(f"{core.swing_err}")
+                        # print(np.round(core.touchdown.force_n, 1), core.touchdown.contact)
                         if t_ready is None:
                             t_ready = data.time
 
@@ -169,7 +171,10 @@ def sim():
                     #     print(f"max torque={lc.last_tau_raw.max()}")
 
                     core.sense(data)                         # measured foot contact -> touchdown gate
+                    prog = core.scheduler.swing_progress()      # before core.update(dt)
                     core.update(dt)
+                    for i in np.flatnonzero(core.scheduler.touchdown):
+                        print(i, round(float(prog[i]), 2), bool(core.touchdown.contact[i]))
 
                     if core.mode.name == "JUMP":
                         hop_log.append((data.time, data.subtree_com[body_id][2], data.xpos[body_id][2],
@@ -213,7 +218,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
+                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 10)
     finally:
         state_visualizer.close()
         input_controller.stop()

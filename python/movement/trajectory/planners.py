@@ -56,10 +56,14 @@ class SwingConfig:
     step_height_m: float = 0.06      # peak foot clearance above the straight start->end line
     step_length_m: float = 0.08      # nominal stride (landing -> liftoff, body frame); sets the gait period
     max_step_m: float = 0.14         # max horizontal distance of the target from the neutral foot
-    k_raibert_s: float = 0.10        # velocity-error foot placement gain [s]
+    k_raibert_s: float = 0.06        # velocity-error foot placement gain [s]
 
 
 class SwingPlanner:
+    XY_DONE = 0.85    # over the landing spot from here on
+    APEX = 0.50       # highest point
+    HOVER_M = 0.010   # height above the final target when XY finishes
+
     def __init__(self, cfg: SwingConfig = SwingConfig()):
         self.cfg = cfg
         self.active = np.zeros(4, dtype=bool)
@@ -91,13 +95,25 @@ class SwingPlanner:
     def sample(self, i: int, s: float) -> Tuple[np.ndarray, np.ndarray]:
         """World-frame foot position and velocity at swing progress s."""
         s = float(np.clip(s, 0.0, 1.0))
-        b, _, db, _ = minjerk(s)
-        h, dh = bump(s)
-        d = self.target[i] - self.start[i]
-        p = self.start[i] + d * b
-        v = d * db
-        p[2] += self.cfg.step_height_m * h
-        v[2] += self.cfg.step_height_m * dh
+        start, end = self.start[i], self.target[i]
+        p, v = start.copy(), np.zeros(3)
+
+        b, _, db, _ = minjerk(min(s / self.XY_DONE, 1.0))
+        d = end[:2] - start[:2]
+        p[:2] += d * b
+        v[:2] = d * db / self.XY_DONE
+
+        apex = max(start[2], end[2]) + self.cfg.step_height_m
+        hover = end[2] + self.HOVER_M
+        if s < self.APEX:
+            s0, s1, z0, z1 = 0.0, self.APEX, start[2], apex
+        elif s < self.XY_DONE:
+            s0, s1, z0, z1 = self.APEX, self.XY_DONE, apex, hover
+        else:
+            s0, s1, z0, z1 = self.XY_DONE, 1.0, hover, end[2]
+        b, _, db, _ = minjerk((s - s0) / (s1 - s0))
+        p[2] = z0 + (z1 - z0) * b
+        v[2] = (z1 - z0) * db / (s1 - s0)
         return p, v / self.T_sw[i]
 
 

@@ -79,11 +79,15 @@ class LegController:
 
         self.kp_hold = 300.0                 # N/m   Cartesian stiffness toward the nominal foot position
         self.kd_hold = 5.0                   # N s/m
-        self.kp_swing = 500.0                # N/m   swing foot tracking (tune up if the foot lags)
-        self.kd_swing = 5.0                  # N s/m
-        self.kp_walk = 200.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
-        self.kp_walk_z = 400.0               # N/m   walking stance z: legs hold the reference height / attitude
-        self.walk_err_max_m = 0.05           # per-axis clamp on the walking-stance position error
+
+        self.kp_swing = 600.0                # N/m   swing foot tracking (tune up if the foot lags)
+        self.kd_swing = 10.0                  # N s/m
+
+        self.kp_walk = 600.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
+        self.kp_walk_z = 800.0               # N/m   walking stance z: legs hold the reference height / attitude
+        self.kd_walk_z = 100.0
+
+        self.walk_err_max_m = 0.03           # per-axis clamp on the walking-stance position error
         self.kd_joint = 0.60                 # walk/stand value; tune until body no longer oscillating
         self._damp_scale = 1.0               # slewed copy
         self.damp_slew_per_s = 20.0          # avoid torque steps at mode switches
@@ -162,7 +166,8 @@ class LegController:
     def _stance_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         s, c = self._state, self.cmd
         ramp = c.force_ramp
-        kd = self.kd_hold
+        kp = np.array([self.kp_walk, self.kp_walk, self.kp_walk_z])
+        kd = np.array([self.kd_hold, self.kd_hold, self.kd_walk_z])
 
         # feed-forward: leg pushes the ground with -f (static weight share fades into the MPC force)
         f_static = np.array([0.0, 0.0, self.mass_kg * G / max(1, int(c.stance.sum()))])
@@ -183,7 +188,6 @@ class LegController:
             p_des = R_ref.T @ (anchors[i] - np.array([*ref_xy, c.z_des_m]))
             w_b = R_bw.T @ s.angular_vel
             v_des = R_bw.T @ np.array([-vref_xy[0], -vref_xy[1], 0.0]) - np.cross(w_b, p_des)
-            kp = np.array([self.kp_walk, self.kp_walk, self.kp_walk_z])
             lim = self.walk_err_max_m
 
         e = np.clip(p_des - p, -lim, lim)

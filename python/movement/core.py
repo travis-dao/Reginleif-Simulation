@@ -44,11 +44,11 @@ class CoreConfig:
     solve_period_s: float = 0.03
     ramp_s: float = 1.0
     start_delay_s: float = 0.3                  # STAND -> WALK ramp duration
-    walk_accel_mps2: float = 0.5           # CoM reference acceleration limit while walking
+    walk_accel_mps2: float = 1.0           # CoM reference acceleration limit while walking
     vel_limit_mps: float = 0.3           # clamp on the commanded speed
     walk_gait: str = "walk"
     period_range_s: Tuple[float, float] = (0.3, 5.0)   # gait period limits (fast, slow)
-    ref_max_lag_m: float = 0.02          # WALK: the CoM reference may lead the measured CoM by at most this
+    ref_max_lag_m: float = 0.015          # WALK: the CoM reference may lead the measured CoM by at most this
     contact_detector: Optional[FootContactDetector] = None   # if given, call core.sense(data) every tick
 
 
@@ -69,7 +69,7 @@ class Core:
         self.start_delay_s = float(cfg.start_delay_s)
 
         # gait + trajectory
-        self.swing = SwingPlanner(SwingConfig(step_height_m=0.05, step_length_m=0.12, max_step_m=0.15))
+        self.swing = SwingPlanner(SwingConfig(step_height_m=0.05, step_length_m=0.11, max_step_m=0.13))
         self.scheduler = ContactScheduler()
         self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s)
         self.com = CoMReference(walk_accel_mps2=cfg.walk_accel_mps2, max_lag_m=cfg.ref_max_lag_m)
@@ -91,8 +91,8 @@ class Core:
         self.mode = Mode.STAND                          # current mode
         self._state: ModeState = self._modes[self.mode] # mode -> move_ state
 
-        self.lean_m = 0.025           # forward CoM offset while walking [m]
-        self.lean_rate_mps = 0.5     # how fast the lean ramps in/out [m/s]
+        self.lean_m = 0.020           # forward CoM offset while walking [m]
+        self.lean_rate_mps = 0.08     # how fast the lean ramps in/out [m/s]
         self._lean = 0.0              # current lean, heading-x [m]
         self._lean_p = np.zeros(2)    # current lean, world xy (set each tick)
 
@@ -100,6 +100,8 @@ class Core:
         self.hop_pending = False
         self.hop_push_g = None
         self.hop_push_xy = None
+
+        self._tick = None              # debugging purposes
 
     @property
     def swing_err(self) -> np.ndarray:             # log: |swing ref - foot| per leg
@@ -180,6 +182,7 @@ class Core:
 
     def update(self, dt_s: float) -> Optional[MPCResult]:
         tick = self._begin_tick(dt_s) # frozen state for this dt
+        self._tick = tick
 
         self._update_mode(tick)
         self.mpc.set_state_config(MPC_CONFIGS.get("stand" if self.mode == Mode.STAND else self.scheduler.gait.name, WALK_CONFIG))
@@ -281,8 +284,8 @@ class Core:
         return self._lean * tick.motion.rot2[:, 0]          # heading x axis in world
 
     def _update_lean(self, dt: float) -> None:
-        walking = self.mode == Mode.WALK and not self.scheduler.is_stopping
-        target = self.lean_m if walking else 0.0
+        leaning = (self.mode in [Mode.WALK] and not self.scheduler.is_stopping) # can't add in START cuz mpc sees it
+        target = self.lean_m if leaning else 0.0
         step = self.lean_rate_mps * dt
         self._lean += float(np.clip(target - self._lean, -step, step))
 

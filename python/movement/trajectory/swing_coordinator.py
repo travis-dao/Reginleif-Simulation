@@ -109,7 +109,7 @@ class SwingCoordinator:
         for i in np.flatnonzero(~self.scheduler.stance):
             if not self.swing.active[i]:
                 continue
-            if self.scheduler.awaiting[i]:
+            if self.scheduler.late[i]:      # past its scheduled touchdown, no contact yet (grace or parked): reach down / retry
                 p_ref[i], v_ref[i] = self.touchdown.reference(int(i), tick.dt, self.swing, plan_retry)
             else:
                 p_ref[i], v_ref[i] = self.swing.sample(i, prog[i])

@@ -74,6 +74,43 @@ def _plot_diagnostics(d, mask, tm):
     ax.legend()
     fig.tight_layout()
 
+def _plot_stance_summary(d, mask, tm):
+    """Body height, stance pattern per leg, and total vertical force on one time axis."""
+    fig, (ax_z, ax_s, ax_f) = plt.subplots(
+        3, 1, sharex=True, figsize=(10, 8),
+        gridspec_kw={"height_ratios": [2, 1.5, 2]},
+    )
+
+    # Body height.
+    ax_z.plot(tm, d["pos_z"][mask], label="pos_z")
+    if "z_ref" in d:
+        ax_z.plot(tm, d["z_ref"][mask], "--", label="z_ref")
+    ax_z.set_ylabel("Height (m)")
+    ax_z.set_title("Body height")
+    ax_z.grid(True, alpha=0.3)
+    ax_z.legend(loc="upper right")
+
+    # Gait diagram: one row per leg, filled where the foot is in stance.
+    stance = d["stance"][mask].astype(float)  # (T, 4)
+    for i, leg in enumerate(LEG_NAMES):
+        ax_s.fill_between(tm, i, i + 0.8 * stance[:, i], step="post", alpha=0.8)
+    ax_s.set_yticks([i + 0.4 for i in range(4)], labels=LEG_NAMES)
+    ax_s.set_ylim(-0.1, 4)
+    ax_s.set_title("Feet in stance")
+    ax_s.grid(True, axis="x", alpha=0.3)
+
+    # Total commanded vertical force vs weight.
+    ax_f.plot(tm, d["fz_sum"][mask], label=r"sum of foot $F_z$")
+    if "mg" in d:
+        ax_f.plot(tm, d["mg"][mask], "--", label=r"$m g$")
+    ax_f.set_ylabel("Force (N)")
+    ax_f.set_title(r"Sum of $F_z$")
+    ax_f.set_xlabel("Time (s)")
+    ax_f.grid(True, alpha=0.3)
+    ax_f.legend(loc="upper right")
+
+    fig.tight_layout()
+
 
 def plot(args):
     d = np.load(args.log)
@@ -106,6 +143,11 @@ def plot(args):
     else:
         missing = [key for key in diagnostic_keys if key not in d]
         print("log lacks diagnostic fields; re-run with the updated logger. Missing: " + ", ".join(missing))
+
+    if all(key in d for key in ("pos_z", "fz_sum", "stance")):
+        _plot_stance_summary(d, mask, tm)
+    else:
+        print("log lacks 'stance' (or pos_z/fz_sum); re-run the sim with the updated logger.")
 
     plt.show()
 

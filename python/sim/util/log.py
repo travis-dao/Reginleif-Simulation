@@ -1,7 +1,6 @@
 # sim/util/logger.py
 import numpy as np
 
-
 class Logger:
     """Log MPC diagnostics and measured foot positions.
 
@@ -14,6 +13,7 @@ class Logger:
     success     (T,)       whether the corresponding MPC solve succeeded
     fz_sum      (T,)       sum of the four commanded vertical ground forces [N]
     mg          (T,)       robot weight [N]
+    stance      (T, 4)     feet in stance phase
 
     Call every sim tick, right after core.update(): log(core, data.time).
     A sample is recorded once per new MPC result, including failed solves.
@@ -35,6 +35,7 @@ class Logger:
         self.success = []
         self.fz_sum = []
         self.mg = []
+        self.stance = []
         self._last = None
 
     def __call__(self, core, t: float) -> None:
@@ -67,6 +68,7 @@ class Logger:
         self.success.append(success)
         self.fz_sum.append(fz_sum)
         self.mg.append(weight)
+        self.stance.append(np.asarray(core.scheduler.stance, dtype=bool).reshape(4).copy())
 
     def save(self, path: str = "log.npz") -> None:
         np.savez(
@@ -82,5 +84,6 @@ class Logger:
             success=np.asarray(self.success, dtype=bool),
             fz_sum=np.asarray(self.fz_sum),
             mg=np.asarray(self.mg),
+            stance=np.asarray(self.stance, dtype=bool),
         )
         print(f"saved {len(self.t)} samples to {path}")

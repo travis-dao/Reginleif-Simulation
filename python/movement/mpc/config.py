@@ -20,10 +20,10 @@ STAND_CONFIG = StateMPCConfig(
 )
 
 WALK_CONFIG = StateMPCConfig(
-    np.array([10, 30, 100,
-              10, 10, 50,
+    np.array([20, 30, 100,
+              100, 100, 50,
               1, 1, 1,
-              50, 5, 30,
+              30, 1, 1,
               0]),
     1e-5, 2e-3
 )

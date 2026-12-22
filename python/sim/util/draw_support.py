@@ -1,3 +1,4 @@
+
 from typing import List
 
 import mujoco
@@ -13,14 +14,13 @@ def draw_support(
     data: mujoco.MjData,
     stance: np.ndarray,
 ) -> None:
-    """Draw the support polygon and projected base_link position."""
+    """Draw the support line/polygon and projected base_link position."""
     grounded_feet_idx = np.flatnonzero(stance)
 
-    scene = viewer.user_scn
-    # scene.ngeom = 0
-
-    if len(grounded_feet_idx) <= 2:
+    if len(grounded_feet_idx) < 2:
         return
+
+    scene = viewer.user_scn
 
     POLYGON_COLOR = [
         228.0 / 360.0,
@@ -51,18 +51,10 @@ def draw_support(
         pos[2] = GROUND_Z
         foot_positions.append(pos)
 
-    if len(foot_positions) <= 2:
+    if len(foot_positions) < 2:
         return
 
     foot_positions = np.asarray(foot_positions)
-
-    # Sort vertices around their centroid to avoid crossing edges.
-    center_xy = foot_positions[:, :2].mean(axis=0)
-    angles = np.arctan2(
-        foot_positions[:, 1] - center_xy[1],
-        foot_positions[:, 0] - center_xy[0],
-    )
-    foot_positions = foot_positions[np.argsort(angles)]
 
     # Get base_link position and project it onto the ground.
     body_id = mujoco.mj_name2id(
@@ -74,26 +66,9 @@ def draw_support(
     com_ground = data.xpos[body_id].copy()
     com_ground[2] = GROUND_Z
 
-    # Test whether the projected base position is inside the polygon.
-    x, y = com_ground[:2]
-    inside = False
-    n = len(foot_positions)
-
-    for i in range(n):
-        x1, y1 = foot_positions[i - 1, :2]
-        x2, y2 = foot_positions[i, :2]
-
-        if (y1 > y) != (y2 > y):
-            x_intersect = x1 + (
-                (y - y1) * (x2 - x1) / (y2 - y1)
-            )
-            if x < x_intersect:
-                inside = not inside
-
-    # Draw support polygon edges.
-    for i in range(n):
-        start = foot_positions[i]
-        end = foot_positions[(i + 1) % n]
+    # Draw a line when exactly two feet are grounded.
+    if len(foot_positions) == 2:
+        start, end = foot_positions
 
         geom = scene.geoms[scene.ngeom]
 
@@ -116,28 +91,99 @@ def draw_support(
 
         scene.ngeom += 1
 
-    # Draw the center of the support quadrilateral when all 4 legs are grounded.
-    if len(grounded_feet_idx) == 4 and len(foot_positions) == 4:
-        support_center = foot_positions.mean(axis=0)
+        # Check whether the projected CoM lies on the support line.
+        line_vec = end[:2] - start[:2]
+        line_len_sq = np.dot(line_vec, line_vec)
 
-        SUPPORT_CENTER_RADIUS = 0.015
-        SUPPORT_CENTER_COLOR = [0.0, 0.5, 1.0, 1.0]  # Blue
+        if line_len_sq > 1e-12:
+            t = np.clip(
+                np.dot(com_ground[:2] - start[:2], line_vec)
+                / line_len_sq,
+                0.0,
+                1.0,
+            )
+            closest = start[:2] + t * line_vec
+            distance = np.linalg.norm(com_ground[:2] - closest)
+            inside = distance < 0.02
+        else:
+            inside = (
+                np.linalg.norm(com_ground[:2] - start[:2]) < 0.02
+            )
 
-        geom = scene.geoms[scene.ngeom]
-
-        mujoco.mjv_initGeom(
-            geom,
-            type=mujoco.mjtGeom.mjGEOM_CYLINDER,
-            size=np.array([SUPPORT_CENTER_RADIUS, 0.002, 0.0]),
-            pos=support_center,
-            mat=np.eye(3).flatten(),
-            rgba=np.array(SUPPORT_CENTER_COLOR, dtype=np.float32),
+    else:
+        # Sort vertices around their centroid to avoid crossing edges.
+        center_xy = foot_positions[:, :2].mean(axis=0)
+        angles = np.arctan2(
+            foot_positions[:, 1] - center_xy[1],
+            foot_positions[:, 0] - center_xy[0],
         )
+        foot_positions = foot_positions[np.argsort(angles)]
 
-        scene.ngeom += 1
+        # Test whether the projected base position is inside the polygon.
+        x, y = com_ground[:2]
+        inside = False
+        n = len(foot_positions)
+
+        for i in range(n):
+            x1, y1 = foot_positions[i - 1, :2]
+            x2, y2 = foot_positions[i, :2]
+
+            if (y1 > y) != (y2 > y):
+                x_intersect = x1 + (
+                    (y - y1) * (x2 - x1) / (y2 - y1)
+                )
+                if x < x_intersect:
+                    inside = not inside
+
+        # Draw support polygon edges.
+        for i in range(n):
+            start = foot_positions[i]
+            end = foot_positions[(i + 1) % n]
+
+            geom = scene.geoms[scene.ngeom]
+
+            mujoco.mjv_initGeom(
+                geom,
+                type=mujoco.mjtGeom.mjGEOM_CAPSULE,
+                size=np.array([LINE_RADIUS, 0.0, 0.0]),
+                pos=np.zeros(3),
+                mat=np.eye(3).flatten(),
+                rgba=np.array(POLYGON_COLOR, dtype=np.float32),
+            )
+
+            mujoco.mjv_connector(
+                geom,
+                type=mujoco.mjtGeom.mjGEOM_CAPSULE,
+                width=LINE_RADIUS,
+                from_=start,
+                to=end,
+            )
+
+            scene.ngeom += 1
+
+        # Draw the center of the support quadrilateral when all
+        # four legs are grounded.
+        if len(grounded_feet_idx) == 4 and len(foot_positions) == 4:
+            support_center = foot_positions.mean(axis=0)
+
+            SUPPORT_CENTER_RADIUS = 0.015
+            SUPPORT_CENTER_COLOR = [0.0, 0.5, 1.0, 1.0]
+
+            geom = scene.geoms[scene.ngeom]
+
+            mujoco.mjv_initGeom(
+                geom,
+                type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                size=np.array([SUPPORT_CENTER_RADIUS, 0.002, 0.0]),
+                pos=support_center,
+                mat=np.eye(3).flatten(),
+                rgba=np.array(SUPPORT_CENTER_COLOR, dtype=np.float32),
+            )
+
+            scene.ngeom += 1
 
     # Draw base_link as a flat circle:
-    # green if inside, red if outside.
+    # green if inside/near the support region, red otherwise.
     geom = scene.geoms[scene.ngeom]
     com_color = COM_INSIDE_COLOR if inside else COM_OUTSIDE_COLOR
 

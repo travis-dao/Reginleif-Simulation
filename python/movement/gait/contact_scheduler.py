@@ -17,14 +17,19 @@ Switching gaits:  set_gait(name)
                  again. Once all four feet are down the gait becomes "stand".
     X -> Y     : goes through stand (stop X, then start Y).
 
-Touchdown gate:  update(dt, landing_ok)
-    The schedule is nominal, the ground is not. A swing leg that is due to land this tick is only
-    allowed to land if landing_ok[leg] is True (measured contact, confirmed by the caller). If not,
-    the WHOLE scheduler freezes with that leg parked at the very end of its swing: no touchdown event, 
-    stance[leg] stays False, and the next leg in the sequence does not lift off. `awaiting[leg]` is 
-    True while a leg is parked. When the caller confirms contact, the next update() runs normally and 
-    emits the touchdown (and any liftoff that was due at the same instant). `stance` is therefore 
-    always the EFFECTIVE contact state.
+Touchdown (mandatory):  update(dt, landing_ok)
+    The schedule is nominal, the ground is not, so EVERY gait lands on measured contact. A swing leg
+    only becomes stance once landing_ok[leg] is True (contact confirmed by the caller).
+      early: contact confirmed after min_swing_frac of the swing while the schedule still says swing ->
+             land now and resync the global phase so this leg's local phase is 0 (start of stance).
+      late:  the schedule says land but there is no confirmed contact -> the leg stays in swing and is
+             flagged in `late`. For up to max_late_s the phase keeps running (the leg keeps reaching down,
+             see TouchdownMonitor.reference). Past that the WHOLE scheduler parks: phase and stance are
+             frozen, `awaiting[leg]` is True, no liftoff is emitted, until contact is confirmed (or the
+             retry logic re-places the foot). There is no "granted anyway" path.
+      max_late_s = 0 parks at the first late tick; use it for gaits where the next liftoff coincides with
+      this touchdown (walk). landing_ok=None means there is no contact sensor: nominal timing is trusted.
+    `stance` is therefore always the EFFECTIVE contact state.
 
 Usage (every control tick):
     sched.update(dt, landing_ok)                # landing_ok optional: None = trust the nominal timing
@@ -46,16 +51,21 @@ class GaitParams:
     period_s: float
     duty: float                        # stance fraction of the cycle, per leg
     offsets: Tuple[float, float, float, float]   # phase offsets (FL, FR, BR, BL)
-    event_driven_td: bool = False      # True: ground decides touchdown, schedule never freezes; False: park until contact
     trust_s: float = 0.05              # estimator: foot trust ramp after touchdown [s]
-    min_swing_frac: float = 0.5        # event_driven_td: ignore contact before this fraction of the swing (liftoff scuffing)
-    max_late_s: float = 0.08           # event_driven_td: a late foot is granted stance after this long even without contact
+    min_swing_frac: float = 0.8        # contact before this fraction of the swing is ignored (liftoff scuffing); match XY_DONE
+    max_late_s: float = 0.0            # how long the phase may keep running while a leg is late before the scheduler parks (0 = park at once)
 
 
 def sequential_offsets(duty: float) -> Tuple[float, float, float, float]:
     """Phase offsets (FL, FR, BR, BL) for a walk-order gait with the legs a quarter cycle apart, chosen so
     that FL lifts off exactly at phase 0. duty=0.75 gives (0.75, 0.25, 0.5, 0.0), the walk table below."""
     return (duty % 1.0, (duty - 0.50) % 1.0, (duty - 0.25) % 1.0, (duty - 0.75) % 1.0)
+
+def skewed_offsets(duty: float, guard: float = 0.0):
+    """Offsets (FL, FR, BR, BL). Lift order FL, BR, FR, BL; each pair is diagonal.
+    guard > 0 shrinks the skew to leave a short 3-feet-down gap between pairs."""
+    r = lambda x: round(x, 6) % 1.0           # avoid -1e-17 wrapping to ~1.0
+    return (r(duty), r(duty - 0.5), r(0.5 + guard), r(guard))
 
 
 def min_feet_down(gait: GaitParams, n: int = 720) -> int:
@@ -67,12 +77,10 @@ def min_feet_down(gait: GaitParams, n: int = 720) -> int:
 
 GAITS: Dict[str, GaitParams] = {
     "stand": GaitParams("stand", 1.0, 1.0, (0.0, 0.0, 0.0, 0.0)),
-    "walk": GaitParams("walk", 1.4, 0.75, sequential_offsets(0.75)),
-    # Fast sequential gait with no flight phase. PLACEHOLDER period; take it from the Stage-0 math.
-    # Keep duty >= 0.5: with quarter-cycle spacing that guarantees two feet down at all times
-    # (0.45 would give single-support instants about 20% of the cycle, which no force can stabilise in roll AND pitch).
-    "run": GaitParams("run", 1.0, 0.70, sequential_offsets(0.70), event_driven_td=True, trust_s=0.03,
-                      min_swing_frac=0.8, max_late_s=0.05),
+    # walk: the next leg lifts exactly when this one lands, so a late foot must park the clock at once
+    "walk": GaitParams("walk", 1.4, 0.75, (0.75, 0.25, 0.5, 0.0), max_late_s=0.0),
+    "run": GaitParams("run", 1.2, 0.70, skewed_offsets(0.70, guard=0.01),
+                      trust_s=0.03, max_late_s=0.05),
 }
 
 
@@ -85,13 +93,13 @@ class ContactScheduler:
         self.t_in_state = np.full(4, 1e9)             # time since the last transition [s]
         self.liftoff = np.zeros(4, dtype=bool)        # liftoff event flags, valid for the last update()
         self.touchdown = np.zeros(4, dtype=bool)      # touchdown event flags, valid for the last update()
-        self.awaiting = np.zeros(4, dtype=bool)       # legs parked at the end of their swing, waiting for contact
+        self.awaiting = np.zeros(4, dtype=bool)       # late legs past max_late_s: the scheduler is parked on them
         self._stopping = False                        # WALK -> STAND
         self._pending: Optional[str] = None           # gait to start once the stop completes (None = just stand)
         self._period = self.gait.period_s             # period in use [s]
         self._period_cmd: Optional[float] = None      # requested period, latched at phase wrap
         self._delay = 0.0                             # remaining start delay [s]; all legs stay in stance until it runs out
-        self.late = np.zeros(4, dtype=bool)           # event_driven_td: legs past their scheduled touchdown, still in the air
+        self.late = np.zeros(4, dtype=bool)           # legs past their scheduled touchdown without confirmed contact (includes parked legs)
         self._skip = np.zeros(4, dtype=bool)          # legs that sit out their first (partial) swing when a gait starts mid-cycle
         self._t_late = np.zeros(4)                    # how long each has been late [s]
 
@@ -148,35 +156,30 @@ class ContactScheduler:
                 self.liftoff[:] = False
                 self.touchdown[:] = False
                 self.awaiting[:] = False
+                self.late[:] = False
                 return self.stance                    # all feet stay down
-        
+
         prev = self.phase                             # phase before this tick
         phase = (prev + dt / self._period) % 1.0      # advance the phase by dt/period and wrap into [0, 1)
+        new = self._stance_mask(phase)                # nominal stance mask for the new phase
+
+        late = np.zeros(4, dtype=bool)
+        parked = np.zeros(4, dtype=bool)
+        if landing_ok is not None:                    # None = no contact sensor: trust the nominal timing
+            new, phase, late, parked = self._event_touchdown(new, phase, np.asarray(landing_ok, dtype=bool), dt)
+        self.late = late
+
         period = self._period
         if phase < prev and self._period_cmd is not None and self.gait.name != "stand":   # phase wrapped and a new period was requested
             period = self._period_cmd                 # phase wrapped: no leg is mid-swing
-        desired = self._desired(phase) | self._skip   # nominal stance mask for the new phase (+ legs sitting out their first swing)
 
-        if self._stopping:                            # finish swings in progress, never start a new one
-            still_swinging = (~self.stance) & (~desired)
-            new = ~still_swinging                     # everyone else in stance
-        else:
-            new = desired                             # normal operation: follow the nominal schedule
+        if parked.any():                              # a leg has been late too long: freeze everything
+            self.liftoff = np.zeros(4, dtype=bool)    # no events while parked
+            self.touchdown = np.zeros(4, dtype=bool)
+            self.t_in_state += dt                     # time still passes
+            self.awaiting = parked
+            return self.stance                        # return WITHOUT committing phase/stance
 
-        self.late = np.zeros(4, dtype=bool)
-        if landing_ok is not None and self.gait.event_driven_td:
-            new, phase = self._event_touchdown(new, phase, period, np.asarray(landing_ok, dtype=bool), dt)
-
-        # touchdown gate: a leg that would land this tick but has no confirmed contact parks the whole schedule
-        if landing_ok is not None and not self.gait.event_driven_td:   # None means "trust the nominal timing"
-            blocked = (~self.stance) & new & ~np.asarray(landing_ok, dtype=bool)   # swinging legs about to land without confirmed contact
-            if blocked.any():                         # at least one leg isn't ready to land
-                self.liftoff = np.zeros(4, dtype=bool)     # no events while frozen
-                self.touchdown = np.zeros(4, dtype=bool)
-                self.t_in_state += dt                 # time still passes
-                self.awaiting = blocked               # flag which legs we are waiting on
-                return self.stance                    # return early WITHOUT committing phase/stance: the schedule is frozen
-            
         self.awaiting = np.zeros(4, dtype=bool)       # nobody is parked this tick
 
         # commit
@@ -194,6 +197,7 @@ class ContactScheduler:
             self._stopping, self._pending = False, None   # leave the stopping state
             self.gait, self.phase = self.gaits["stand"], 0.0   # switch to stand and reset the phase
             self._skip[:] = False
+            self._t_late[:] = 0.0
             self._period, self._period_cmd = self.gaits["stand"].period_s, None   # stand's period; drop any pending period request
             if next is not None:                      # a follow-up gait was queued (X -> Y)
                 self._start(next)                     # start it from the fresh stand
@@ -229,34 +233,44 @@ class ContactScheduler:
                 nominal = ((self.phase + tau_eff / self._period + offset) % 1.0) < gait.duty
                 stance = nominal | skip
                 skip = skip & ~nominal
-            if k == 0 and self.late.any():            # a late foot is still in the air right now
-                stance = stance & ~self.late
+            if self.late.any():
+                grace_left = np.maximum(self.gait.max_late_s - self._t_late, 0.0)
+                stance = stance & ~(self.late & (tau <= grace_left))
             out.append([bool(s) for s in stance])     # convert numpy bools to plain Python bools
         return out                                    # N x 4 list of bools
 
     # ------------------------------------------------------------------ internals
-    def _event_touchdown(self, new: np.ndarray, phase: float, period: float, ok: np.ndarray, dt: float):
-        """Event-driven touchdown: the ground decides, the schedule adapts (nothing freezes).
-        early: contact confirmed while the schedule still says swing -> land now and resync the global
-               phase so that this leg's local phase is 0 (start of stance). Other legs follow the new phase.
-        late:  schedule says stance but no confirmed contact -> the leg stays in swing (flagged in
-               self.late), the phase keeps running, nothing freezes. Granted anyway after max_late_s."""
+    def _stance_mask(self, phase: float) -> np.ndarray:
+        """Nominal stance mask for `phase`, honoring skip and stopping."""
+        desired = self._desired(phase) | self._skip
+        if self._stopping:                            # finish swings in progress, never start a new one
+            return ~((~self.stance) & (~desired))
+        return desired
+
+    def _event_touchdown(self, new: np.ndarray, phase: float, ok: np.ndarray, dt: float):
+        """Contact decides every landing. Returns (new, phase, late, parked).
+        early: contact confirmed after min_swing_frac of the swing while the schedule still says swing ->
+               land now; resync the phase so this leg's local phase is 0 (while stopping: just land).
+        late:  the schedule says land but there is no confirmed contact -> the leg stays in swing (`late`).
+               Once it has been late for more than max_late_s it is `parked`: the caller freezes the schedule."""
         g = self.gait
         off = np.asarray(g.offsets)
         swing_now = ~self.stance
 
-        t_sw = max((1.0 - g.duty) * period, 1e-6)
+        t_sw = max((1.0 - g.duty) * self._period, 1e-6)
         early = swing_now & ~new & ok & (self.t_in_state >= g.min_swing_frac * t_sw)
         if early.any():
-            j = int(np.flatnonzero(early)[0])
-            phase = float((-off[j]) % 1.0)
-            new = (((phase + off) % 1.0) < g.duty) | self._skip
+            if self._stopping:
+                new = new | early
+            else:
+                j = int(np.flatnonzero(early)[0])
+                phase = float((-off[j]) % 1.0)
+                new = self._stance_mask(phase)
 
         pending = swing_now & new & ~ok
         self._t_late = np.where(pending, self._t_late + dt, 0.0)
-        hold = pending & (self._t_late <= g.max_late_s)
-        self.late = hold
-        return new & ~hold, phase
+        parked = pending & (self._t_late > g.max_late_s)
+        return new & ~pending, phase, pending, parked
 
     def _desired(self, phase: float) -> np.ndarray:
         return ((phase + np.asarray(self.gait.offsets)) % 1.0) < self.gait.duty   # nominal stance mask: local phase below duty = stance
@@ -273,3 +287,4 @@ class ContactScheduler:
         self._delay = max(float(delay_s), 0.0)        # optional start delay, never negative
         self._period = self._period_cmd if self._period_cmd is not None else self.gait.period_s
         self._stopping, self._pending = False, None   # clear any stop state
+        self._t_late[:] = 0.0

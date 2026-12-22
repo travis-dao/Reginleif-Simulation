@@ -260,13 +260,19 @@ class MPC:
         self.q -= 2.0 * self.DtW @ d0
 
     # -- 4: lb <= C U <= ub --------------------------------------------------
-    def build_constraints(self, p: MPCProblem) -> None:
-        for i in range(self.N):
-            for j in range(NUM_LEGS):
+    def build_constraints(self, p):
+        m = 4                                             # taper over ~80 ms
+        for j in range(NUM_LEGS):
+            lift = next((k for k in range(1, self.N)
+                        if p.contact[k-1][j] and not p.contact[k][j]), None)
+            for i in range(self.N):
                 r = CONSTRAINTS_PER_FOOT * (NUM_LEGS * i + j) + PYRAMID_ROWS
                 if p.contact[i][j]:
-                    self.lb[r], self.ub[r] = self.cfg.f_min, self.f_max
-                else:  # swing: fz pinned to 0 (pyramid then forces fx = fy = 0)
+                    ub = self.f_max
+                    if lift is not None and i < lift:
+                        ub *= min(1.0, (lift - i) / m)
+                    self.lb[r], self.ub[r] = self.cfg.f_min, ub
+                else:
                     self.lb[r], self.ub[r] = 0.0, 0.0
 
     # -- 5 -------------------------------------------------------------------

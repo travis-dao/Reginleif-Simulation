@@ -17,6 +17,7 @@ class CoMReference:
         self._max_accel = float(walk_accel_mps2)    # max acceleration used to slew the reference velocity [m/s^2]
         self._max_lag = float(max_lag_m)            # max allowed distance the reference may lead the body [m]
         self.lag = 0.0                              # |reference - body| after the last walk step [m] (logging)
+        self.lag_x = 0.0
         self._phase = Phase.HOLD                    # start in the HOLD phase
         self._hold_xy = np.zeros(2)                 # xy point to hold (also follows the reference in PUSH/WALK)
         self._ref_xy = np.zeros(2)                  # WALK: reference position
@@ -30,6 +31,7 @@ class CoMReference:
         self._ref_xy = self._hold_xy.copy()                   # walk reference starts exactly at the hold point
         self._v_ref = np.zeros(2)                             # no reference velocity while holding
         self.lag = 0.0                                        # no lag yet (reference == hold point)
+        self.lag_x = 0.0
 
     def begin_delay(self) -> None:
         self._phase = Phase.DELAY
@@ -55,6 +57,7 @@ class CoMReference:
 
         lag_vector = self._ref_xy - body_xy                  # vector from the body to the reference (how far it leads)
         self.lag = float(np.linalg.norm(lag_vector))         # store its length for logging
+        self.lag_x = lag_vector[0]
         if self.lag > self._max_lag:                         # reference is too far ahead of the body?
             self._ref_xy = body_xy + lag_vector * (self._max_lag / self.lag)  # pull it back to exactly max_lag, same direction
         self._hold_xy = self._ref_xy.copy()                  # keep hold point equal to the (clamped) reference
