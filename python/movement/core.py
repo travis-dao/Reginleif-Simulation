@@ -50,6 +50,9 @@ class CoreConfig:
     period_range_s: Tuple[float, float] = (0.3, 5.0)   # gait period limits (fast, slow)
     ref_max_lag_m: float = 0.015          # WALK: the CoM reference may lead the measured CoM by at most this
     contact_detector: Optional[FootContactDetector] = None   # if given, call core.sense(data) every tick
+    residual: bool = False
+    k_pos: float = 2.0      # 1/s
+    dv_max: float = 0.10    # m/s
 
 
 class Core:
@@ -102,6 +105,11 @@ class Core:
         self.hop_pending = False
         self.hop_push_g = None
         self.hop_push_xy = None
+
+
+        self._res, self._res_age = None, 0.0
+        self.lc.mu = cfg.mpc.cfg.mu
+        self.lc.clamp_friction = cfg.residual
 
         self._tick = None              # debugging purposes
 
@@ -161,6 +169,7 @@ class Core:
         self.com.engage(self.state.pos[:2])
         self.t_engaged = 0.0
         self.mpc_runner.reset()
+        self._res, self._res_age = None, 0.0
         self._engaged = True
 
     def estimate(self, dt_s: float, imu: ImuData) -> State:
@@ -204,6 +213,10 @@ class Core:
         )
 
         res = self._step_solve(tick)    # mpc solve
+        if res is not self._res:
+            self._res, self._res_age = res, 0.0
+        else:
+            self._res_age += tick.dt
 
         self._publish(swing_p, swing_v) # update new leg command
         return res
@@ -219,7 +232,13 @@ class Core:
         wr = self._state.walk_ref(self)
         if wr is not None:
             ref, vref, anchors = wr
-            wr = (ref + self._lean_p, vref, anchors)
+            if not self.cfg.residual:
+                wr = (ref + self._lean_p, vref, anchors)
+            else:
+                if self._res is not None:
+                    a = min(1.0, self._res_age / self.mpc.cfg.dt)
+                    vref = ((1 - a) * self._res.v0 + a * self._res.v1)[:2]
+                wr = (self._tick.s0.pos[:2].copy(), vref, anchors)
         cmd.walk_ref = wr
 
         cmd.f_world = self.mpc_runner.f_world.copy()
@@ -302,5 +321,8 @@ class Core:
             return pos + self.lean_xy(tick), vel
         p0, _ = self.com_at(tick, 0.0)
         body = tick.s0.pos[:2]
-        a = self.mpc_ref_follow
-        return body + a * (p0 - body) + (pos - p0), vel
+        if not self.cfg.residual:
+            a = self.mpc_ref_follow
+            return body + a * (p0 - body) + (pos - p0), vel
+        dv = np.clip(self.cfg.k_pos * (p0 + self._lean_p - body), -self.cfg.dv_max, self.cfg.dv_max) # MPC deals with lag & lean
+        return body + (pos - p0) + dv * t_ahead, vel + dv

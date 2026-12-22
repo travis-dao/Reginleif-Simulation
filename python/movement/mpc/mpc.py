@@ -132,6 +132,8 @@ class MPCResult:
     success: bool = False
     u0: Input = field(default_factory=Input)   # forces to apply now
     U: np.ndarray = field(default_factory=lambda: np.zeros(0))  # stacked solution, size 12*N
+    v0: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    v1: np.ndarray = field(default_factory=lambda: np.zeros(3))
     solve_time_ms: float = 0.0
 
 
@@ -317,5 +319,9 @@ class MPC:
         res.U = self.U_sol.copy()
         res.u0 = Input.from_vector(self.U_sol[:NU])
         self.U_prev = self.U_sol.copy()
+        x0 = p.x0.to_vector()
+        x1 = self.A_qp[:NX] @ x0 + self.B_qp[:NX] @ self.U_sol
+        res.v0 = x0[IDX_VEL:IDX_VEL + 3].copy()
+        res.v1 = x1[IDX_VEL:IDX_VEL + 3].copy()
         res.solve_time_ms = (time.perf_counter() - t0) * 1000.0
         return res

@@ -63,7 +63,8 @@ def build():
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
                            vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector, 
-                           walk_gait="walk" if WALK_VEL[0] == WALK_SPEED_M else "run"))
+                           walk_gait="walk" if WALK_VEL[0] == WALK_SPEED_M else "run",
+                           residual=True, k_pos=4.0))
     core.reset(data.subtree_com[body_id].copy(), np.zeros(3), imu.read())
 
     return model, data, body_id, core, lc, imu
@@ -85,13 +86,9 @@ def sim():
     z0 = 0.0
     t_ready = None
     t_walk = None          # time the walk command was issued
-    t_hop = None
     walk_stopped = False
-    prev_mode = core.mode
-    fault_reported = False
-    hop_log = []
-    push_dbg = []
     was_two = False
+    stats = []
 
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
@@ -143,7 +140,7 @@ def sim():
 
                         # WALK TESTING
                         if t_walk is None and data.time - t_ready > WALK_DELAY_S:
-                            core.set_velocity(WALK_VEL, 0.0)      # STAND -> PUSH -> WALK
+                            core.set_velocity(WALK_VEL, yaw_rate=0.1)      # STAND -> PUSH -> WALK
                             t_walk = data.time
                             print(f"t={data.time:.2f} walk command {WALK_VEL}")
                             # dist.random_pushes(mag_range=(20, 40), interval=[0.5], duration=0.2)
@@ -189,31 +186,10 @@ def sim():
                             f"pitch={np.rad2deg(core.state.pitch):+.1f} lag={core.com.lag*1000:.1f}")
                     was_two = two
 
-                    if core.mode.name == "JUMP":
-                        hop_log.append((data.time, data.subtree_com[body_id][2], data.xpos[body_id][2],
-                                        float(core.touchdown.force_n.sum()), core.hop.phase.name))
-                        if core.hop.phase.name == "PUSH":
-                            push_dbg.append((np.abs(lc.last_tau_raw).max(), np.abs(lc.last_tau).max(), np.abs(data.qfrc_actuator[ld]).max(),
-                                            np.abs(data.qfrc_passive[ld]).max()))
-                    elif hop_log:                                   # first tick back in STAND: report once
-                        a = np.array([(zc, zb, fn) for _, zc, zb, fn, _ in hop_log])
-                        ph = np.array([p for *_, p in hop_log])
-                        push, fl = ph == "PUSH", ph == "FLIGHT"
-                        if push.any():
-                            print(f"  truth: push normal force mean {a[push,2].mean():.0f} N, peak {a[push,2].max():.0f} N "
-                                f"(commanded {core.hop.f_total:.0f} N)")
-                            print(f"  truth: push peaks [last_tau_raw, last_tau, qfrc_actuator, qfrc_passive] = {np.round(np.max(push_dbg, axis=0), 2)}")
-                        if fl.any():
-                            print(f"  truth: apex above takeoff: CoM {a[fl,0].max() - a[fl,0][0]:.3f} m, "
-                                f"trunk {a[fl,1].max() - a[fl,1][0]:.3f} m")
-                        hop_log.clear(); push_dbg.clear()
-
-                    if core.mode != prev_mode:
-                        print(f"t={data.time:.2f} mode {prev_mode.name} -> {core.mode.name}")
-                        prev_mode = core.mode
-                    if core.touchdown.fault and not fault_reported:
-                        print(f"t={data.time:.2f} FAULT: a foot never found the ground")
-                        fault_reported = True
+                    if core.mode.name == "WALK" and data.time - t_walk > 1.0 and not walk_stopped:
+                        h = np.array([np.cos(core.state.yaw), np.sin(core.state.yaw)])
+                        stats.append((h @ data.qvel[:2] - WALK_VEL[0], core.com.lag,
+                                    core.state.roll, core.state.pitch - 0.1))   # 0.1 = your pitch command
 
                     logger(core, data.time)
 
@@ -233,6 +209,9 @@ def sim():
                 if sleep > 0:
                     time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
     finally:
+        a = np.array(stats)
+        print("mean speed error", a[:, 0].mean())
+        print("rms speed err, lag, roll, pitch", np.sqrt((a**2).mean(axis=0)))
         state_visualizer.close()
         input_controller.stop()
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)

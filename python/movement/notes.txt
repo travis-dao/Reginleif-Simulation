@@ -1,0 +1,19 @@
+residual = false
+mean speed error -0.0027557452001559634
+rms speed err, lag, roll, pitch [0.02770144 0.00700482 0.00951861 0.01194377]
+
+residual = true, k_pos = 2
+mean speed error -0.013028326960190384
+rms speed err, lag, roll, pitch [0.0328454  0.01447683 0.01009779 0.01281674]
+
+residual = true, k_pos = 4
+mean speed error -4.801336985805858e-05
+rms speed err, lag, roll, pitch [0.02740989 0.01134732 0.00963198 0.01305964]
+
+residual = true, k_pos = 6
+mean speed error 0.00017926537056727872
+rms speed err, lag, roll, pitch [0.02733793 0.00804271 0.0096225  0.01287496]
+
+residual = true, k_pos = 8
+mean speed error 0.00020366082159297346
+rms speed err, lag, roll, pitch [0.02748711 0.00640961 0.00967178 0.01286   ]

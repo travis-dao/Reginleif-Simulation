@@ -103,6 +103,9 @@ class LegController:
 
         self.f_floor_n = 2.0                 # min ground normal force on a stance foot [N], guard againt hovering feet (0 N) from MPC
 
+        self.mu = 0.4
+        self.clamp_friction = False
+
     # --------------------------- queries ---------------------------
     def stance_flags(self) -> List[bool]:
         return [bool(f) for f in self.cmd.stance]
@@ -196,6 +199,10 @@ class LegController:
         # the ground can only push: ground normal = -F_w[2] must stay >= f_floor
         F_w = R_bw @ F
         F_w[2] = min(F_w[2], -self.f_floor_n)
+        if self.clamp_friction and c.walk_ref is not None:
+            ft, ft_max = np.linalg.norm(F_w[:2]), self.mu * -F_w[2]
+            if ft > ft_max:
+                F_w[:2] *= ft_max / ft
         return R_bw.T @ F_w
 
     def _swing_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
