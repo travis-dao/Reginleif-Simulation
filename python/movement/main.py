@@ -18,6 +18,8 @@ from sim.util import Logger
 from sim.disturbance import Disturbance
 from input import StateVisualizer, InputController, InputVisualizer
 
+import copy, pickle
+
 LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
 
 START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + 1      # includes ankle height
@@ -117,6 +119,7 @@ def sim():
     was_two = False
     stats = []
     estimator_log = []
+    replay_log = []
 
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
@@ -128,7 +131,8 @@ def sim():
                 input_visualizer.update(command=input)
 
                 imu.update(dt)
-                s = core.estimate(dt, imu.read())
+                imu_data = imu.read()
+                s = core.estimate(dt, imu_data)
 
                 mujoco.mj_subtreeVel(model, data)      # fills data.subtree_linvel
                 estimator_log.append((
@@ -138,6 +142,11 @@ def sim():
                     data.subtree_linvel[body_id].copy(),  # true vel
                     np.array(core.state.linear_vel),      # est vel
                 ))
+                replay_log.append((dt, copy.deepcopy(imu_data), core.estimator._foot_rel_body().copy(),
+                                np.array(core.estimator.cfg.stance_fn(), dtype=bool),
+                                data.subtree_com[body_id].copy(), data.subtree_linvel[body_id].copy(),
+                                mpc_active,
+                                core.scheduler.gait.trust_s))
 
                 state_visualizer.update(
                     mode=core.mode,
@@ -244,6 +253,8 @@ def sim():
                     time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
     finally:
         report_estimator(estimator_log)
+        with open(PYTHON_DIR / "sim" / "log" / "est_replay.pkl", "wb") as f:
+            pickle.dump(replay_log, f)
         if stats:
             a = np.array(stats)
             print("mean speed error", a[:, 0].mean())

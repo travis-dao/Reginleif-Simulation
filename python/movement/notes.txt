@@ -1,3 +1,4 @@
+RESIDUAL TUNING
 residual = false
 mean speed error -0.0027557452001559634
 rms speed err, lag, roll, pitch [0.02770144 0.00700482 0.00951861 0.01194377]
@@ -17,3 +18,51 @@ rms speed err, lag, roll, pitch [0.02733793 0.00804271 0.0096225  0.01287496]
 residual = true, k_pos = 8
 mean speed error 0.00020366082159297346
 rms speed err, lag, roll, pitch [0.02748711 0.00640961 0.00967178 0.01286   ]
+
+
+
+
+
+STATE ESTIMATOR TUNING
+---------- default ----------
+estimator pos error [mm]  (est - true)
+                  x        y        z
+  bias         -5.0     -0.6     -6.1
+  rmse          5.6      0.8      6.1
+  max abs       8.9      1.7      6.8
+  final        -8.1     -0.8     -6.4
+  3D rmse: 8.4 mm
+
+estimator vel error [mm/s]  (est - true)
+                  x        y        z
+  bias         -0.6     -0.1     -1.7
+  rmse         19.7      8.6     13.0
+  max abs      46.6     27.0     35.5
+  final         0.1     -0.0      0.0
+  3D rmse: 25.1 mm/s
+
+xy drift: 8 mm over 1.34 m (0.6%)
+
+mean speed error -0.009009955482639227
+rms speed err, lag, roll, pitch [0.04065249 0.01350361 0.00961054 0.0109702 ]
+
+---------- tuned ----------
+estimator pos error [mm]  (est - true)
+                  x        y        z
+  bias         -5.2     -0.5     -6.1
+  rmse          5.9      0.7      6.1
+  max abs       9.0      1.5      6.7
+  final        -8.3     -0.7     -6.4
+  3D rmse: 8.5 mm
+
+estimator vel error [mm/s]  (est - true)
+                  x        y        z
+  bias         -0.6     -0.1     -1.4
+  rmse          5.9      4.6      7.0
+  max abs      24.2     22.5     23.9
+  final         0.1     -0.0      0.0
+  3D rmse: 10.2 mm/s
+
+xy drift: 8 mm over 1.34 m (0.6%)
+mean speed error -0.009465417285461665
+rms speed err, lag, roll, pitch [0.05065678 0.01378216 0.0097681  0.01148754]

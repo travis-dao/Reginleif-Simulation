@@ -88,6 +88,13 @@ class Core:
         self.estimator = StateEstimator(EstimatorConfig(
             foot_rel_body_fn=self.lc.foot_pos_body_m,
             stance_fn=self.lc.stance_flags,
+            # process_pos=3.7,
+            process_vel_accel=0.265,
+            process_foot=12,
+            meas_foot_pos=0.000769,
+            meas_foot_vel=0.0125,
+            meas_foot_height=0.000349,
+            high_suspect=80.6,
         ))
         self.state: State = self.estimator.state
         self._modes = make_modes()

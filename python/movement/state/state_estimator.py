@@ -220,32 +220,3 @@ class StateEstimator:
         s.roll, s.pitch, s.yaw = map(float, rpy)
         s.angular_vel = R @ gyro      # world frame, as the MPC expects
         s.g = self.cfg.gravity_z
-
-
-# ----------------------------------------------------------------------
-# MuJoCo adapters
-# ----------------------------------------------------------------------
-class MujocoFootKinematics:
-    """
-    Stand-in for LegController::footPositionsBody().
-
-    Returns foot positions in the body frame [m]. `foot_ids` are MuJoCo site ids (default)
-    or geom ids (kind="geom"), ordered to match the estimator's leg order (FL, FR, BR, BL).
-
-    The body-frame origin is taken as the body's CoM (data.xipos), matching the estimator's
-    assumption. Use origin="frame" to use the body frame origin (data.xpos) instead.
-    """
-
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, body_id: int, foot_ids: Sequence[int], kind: str = "site", origin: str = "com"):
-        assert len(foot_ids) == NL
-        self.model, self.data, self.body_id = model, data, body_id
-        self.foot_ids = list(foot_ids)
-        self.kind = kind
-        self.origin = origin
-
-    def __call__(self) -> np.ndarray:
-        d = self.data
-        R = d.xmat[self.body_id].reshape(3, 3)                  # body -> world
-        origin = d.xipos[self.body_id] if self.origin == "com" else d.xpos[self.body_id]
-        world = d.site_xpos if self.kind == "site" else d.geom_xpos
-        return np.array([R.T @ (world[i] - origin) for i in self.foot_ids])
