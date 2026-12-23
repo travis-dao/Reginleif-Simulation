@@ -81,7 +81,9 @@ class SwingCoordinator:
         """For every leg that is down now but will swing and land inside the MPC horizon, store 
         its landing target. Re-done every solve so it follows the current command. Returns the 
         plan the MPC problem is built from."""
-        gait = self.scheduler.gaits[self._walk_gait]
+        gait = self.scheduler.gait
+        if gait.name != self._walk_gait:
+            gait = self.scheduler.gaits[self._walk_gait]
         T_swing = (1.0 - gait.duty) * ctx.period_latched
         T_stance = gait.duty * ctx.period_latched
         for i in range(NUM_LEGS):

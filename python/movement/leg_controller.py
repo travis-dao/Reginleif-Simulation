@@ -22,7 +22,6 @@ class LegCommand:
     stance: np.ndarray = field(default_factory=lambda: np.ones(4, dtype=bool))   # effective contact (ContactScheduler)
     f_world: np.ndarray = field(default_factory=_z4)       # MPC ground force ON each foot, held between solves
     force_ramp: float = 0.0                                # 0 = static weight share, 1 = full MPC force
-    com_shift_w: np.ndarray = field(default_factory=lambda: np.zeros(2))   # CoM shift from the hold position, xy
     swing_p_w: np.ndarray = field(default_factory=_z4)     # swing foot reference [m]; only swing rows are used
     swing_v_w: np.ndarray = field(default_factory=_z4)     # [m/s]
     # walking: (com_ref_xy, com_ref_vel_xy, anchors_w (4,3)) = CoM reference and the world position each
@@ -106,6 +105,8 @@ class LegController:
         self.mu = 0.4
         self.clamp_friction = False
 
+        self.v_des_dbg = 0.0
+
     # --------------------------- queries ---------------------------
     def stance_flags(self) -> List[bool]:
         return [bool(f) for f in self.cmd.stance]
@@ -178,8 +179,7 @@ class LegController:
 
         if c.walk_ref is None:
             # hold: nominal foot for the commanded pose, spring fades out as the MPC force fades in
-            d = self.nominal_foot_body_m(i) - rot_from_rpy(np.array([0.0, 0.0, s.yaw])).T @ np.array([*c.com_shift_w, 0.0])
-            p_des = rot_from_rpy(np.array([c.roll_des, c.pitch_des, 0.0])).T @ d
+            p_des = rot_from_rpy(np.array([c.roll_des, c.pitch_des, 0.0])).T @ self.nominal_foot_body_m(i)
             v_des = np.zeros(3)
             kp = np.full(3, self.kp_hold * (1.0 - ramp) * c.hold_gain_scale[0])
             kd = self.kd_hold * c.hold_gain_scale[1]
@@ -191,6 +191,7 @@ class LegController:
             p_des = R_ref.T @ (anchors[i] - np.array([*ref_xy, c.z_des_m]))
             w_b = R_bw.T @ s.angular_vel
             v_des = R_bw.T @ np.array([-vref_xy[0], -vref_xy[1], 0.0]) - np.cross(w_b, p_des)
+            self.v_des_dbg = v_des
             lim = self.walk_err_max_m
 
         e = np.clip(p_des - p, -lim, lim)

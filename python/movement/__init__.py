@@ -5,7 +5,7 @@ from .mpc.mpc import IDX_THETA, IDX_POS, IDX_OMEGA, IDX_VEL, IDX_G
 from .mpc.mpc_problem import *
 from .mpc.config import *
 from .state.state_estimator import StateEstimator, EstimatorConfig
-from .trajectory.planners import SwingConfig, SwingPlanner, StancePlanner
+from .trajectory.planners import SwingConfig, SwingPlanner
 from .leg_controller import LegController, CoMModel
 from .trajectory.com_reference import CoMReference, Phase
 from .trajectory.touchdown import TD, TouchdownConfig, TouchdownMonitor
