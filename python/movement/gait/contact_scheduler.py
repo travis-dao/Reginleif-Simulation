@@ -17,6 +17,7 @@ Switching gaits:  set_gait(name)
     X -> stand : "stopping": legs in swing finish their swing, legs in stance do not lift off
                  again. Once all four feet are down the gait becomes "stand".
     X -> Y     : goes through stand (stop X, then start Y).
+    switch_gait(name) changes walk <-> run without stopping, at the next phase wrap.
 
 Touchdown (mandatory):  update(dt, landing_ok)
     The schedule is nominal, the ground is not, so EVERY gait lands on measured contact. A swing leg
@@ -42,6 +43,8 @@ from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+
+from ..config import *
 
 FL, FR, BR, BL = range(4)
 
@@ -74,17 +77,17 @@ def min_feet_down(gait: GaitParams, n: int = 720) -> int:
     off = np.asarray(gait.offsets)
     return int(min((((p + off) % 1.0) < gait.duty).sum() for p in (np.arange(n) + 0.5) / n))
 
-def blend_gait(target: GaitParams, duty: float) -> GaitParams:
+def blend_gait(target: GaitParams, duty: float, walk_late_s: float) -> GaitParams:
     duty = round(duty, 6)
     a = (0.75 - duty) / (0.75 - target.duty)     # 0 = walk timing, 1 = run
-    return replace(target, duty=duty, offsets=skewed_offsets(duty, 0.01 * a), max_late_s=a * target.max_late_s)
+    return replace(target, duty=duty, offsets=skewed_offsets(duty, 0.01 * a), max_late_s=(1 - a) * walk_late_s + a * target.max_late_s)
 
 STAND_PERIOD_S = 1.0   # any positive value
 
 GAITS: Dict[str, GaitParams] = {
     "stand": GaitParams("stand", 1.0, (0.0, 0.0, 0.0, 0.0)),
-    "walk": GaitParams("walk", 0.75, (0.75, 0.25, 0.5, 0.0), max_late_s=0.0),
-    "run": GaitParams("run", 0.65, skewed_offsets(0.65, guard=0.01), trust_s=0.03, max_late_s=0.05),
+    "walk": GaitParams("walk", WALK_DUTY, (0.75, 0.25, 0.5, 0.0), trust_s=0.05, max_late_s=0.05),
+    "run": GaitParams("run", RUN_DUTY, skewed_offsets(RUN_DUTY, guard=0.01), trust_s=0.03, max_late_s=0.08),
 }
 
 
@@ -107,6 +110,7 @@ class ContactScheduler:
         self._skip = np.zeros(4, dtype=bool)          # legs that sit out their first (partial) swing when a gait starts mid-cycle
         self._t_late = np.zeros(4)                    # how long each has been late [s]
         self.duty_cmd = 0.75
+        self._next_gait: Optional[str] = None         # in-motion switch, applied at phase wrap
 
     # ------------------------------------------------------------------ commands
     def set_gait(self, name: str, delay_s: float = 0.0) -> None:
@@ -121,6 +125,14 @@ class ContactScheduler:
         else:                                         # walking -> a different gait: must pass through stand
             self._stopping = True                     # begin the controlled stop
             self._pending = None if name == "stand" else name   # remember the follow-up gait unless the target is just stand
+
+    def switch_gait(self, name: str) -> None:
+        """Change between moving gaits without stopping (latched at the next phase wrap). Only for gaits
+        with matching footfall order, e.g. walk <-> run."""
+        if name not in self.gaits or name == "stand":
+            raise KeyError(f"cannot switch to gait '{name}'")
+        if self.is_walking and not self._stopping:
+            self._next_gait = name if name != self.gait.name else None
 
     def set_period(self, period_s: float) -> None:
         """Request a new cycle period for the walking gait (applied at the next phase wrap)."""
@@ -190,12 +202,11 @@ class ContactScheduler:
         # commit
         self.phase, self._period = phase, period
 
-        # walk -> run blend: change duty and offsets only at phase wrap
+        # walk <-> run switch and blend: change gait, duty and offsets only at phase wrap
         if phase < prev and self.is_walking and not self._stopping:
-            target = self.gaits[self.gait.name]       # unblended gait from the table
-            if target.duty < 0.75:
-                duty = float(np.clip(self.duty_cmd, target.duty, 0.75))
-                self.gait = blend_gait(target, duty)
+            target = self.gaits[self._next_gait or self.gait.name]   # unblended gait from the table
+            self._next_gait = None
+            self.gait = self._blended(target)
 
         self._skip &= ~self._desired(phase)           # a skipping leg rejoins once its stance begins
 
@@ -301,7 +312,13 @@ class ContactScheduler:
         self._delay = max(float(delay_s), 0.0)        # optional start delay, never negative
         self._period = self._period_cmd
         self._stopping, self._pending = False, None   # clear any stop state
+        self._next_gait = None
         self._t_late[:] = 0.0
 
-        if g.duty < 0.75:
-            self.gait = blend_gait(g, float(np.clip(self.duty_cmd, g.duty, 0.75)))
+        self.gait = self._blended(g)
+
+    def _blended(self, target: GaitParams) -> GaitParams:
+        if target.duty >= 0.75:
+            return target
+        duty = float(np.clip(self.duty_cmd, target.duty, 0.75))
+        return blend_gait(target, duty, self.gaits["walk"].max_late_s)

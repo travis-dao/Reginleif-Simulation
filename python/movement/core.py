@@ -47,6 +47,7 @@ class CoreConfig:
     walk_accel_mps2: float = 1.0           # CoM reference acceleration limit while walking
     vel_limit_mps: float = 0.3           # clamp on the commanded speed
     walk_gait: str = "walk"
+    run_gait: str = "run"                  # used above WALK_SPEED_M
     period_range_s: Tuple[float, float] = (0.3, 5.0)   # gait period limits (fast, slow)
     ref_max_lag_m: float = 0.015          # WALK: the CoM reference may lead the measured CoM by at most this
     contact_detector: Optional[FootContactDetector] = None   # if given, call core.sense(data) every tick
@@ -74,7 +75,7 @@ class Core:
         # gait + trajectory
         self.swing = SwingPlanner()
         self.scheduler = ContactScheduler()
-        self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s)
+        self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s, run_gait=cfg.run_gait)
         self.com = CoMReference(walk_accel_mps2=cfg.walk_accel_mps2, max_lag_m=cfg.ref_max_lag_m)
         self.touchdown = TouchdownMonitor(detector=cfg.contact_detector)
         self.feet = SwingCoordinator(
@@ -318,11 +319,6 @@ class Core:
         self._lean += float(np.clip(target - self._lean, -step, step))
 
     def com_mpc_at(self, tick: Tick, t_ahead: float):
-        """MPC reference.
-        WALK: the reference's planned displacement from now, applied at the measured CoM, so lag is
-        invisible to the MPC and it tracks velocity. mpc_ref_follow brings back a soft pull toward the
-        integrated reference. The lean is not added here (it lives in the leg springs and foot placement).
-        Other modes: unchanged (the lean is 0 outside WALK)."""
         pos, vel = self.com_at(tick, t_ahead)
         if self.mode != Mode.WALK:
             return pos + self.lean_xy(tick), vel

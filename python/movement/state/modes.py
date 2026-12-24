@@ -91,7 +91,12 @@ class WalkMode(ModeState):
 
     def predict_com(self, core, tick, t_ahead):
         lag_vec = core.com.ref_xy - (tick.s0.pos[:2] - core._lean_p)
-        return core.com_at(tick, t_ahead)[0] - lag_vec
+        p = core.com_at(tick, t_ahead)[0] - lag_vec
+
+        h = tick.motion.rot2[:, 0]                          # forward only
+        v_err = h @ (core.feet._v_filt - core.com.v_ref)    # negative when slow
+        a = 0                                             # how much to correct velocity
+        return p + a * v_err * t_ahead * h
 
     def walk_ref(self, core):
         return (core.com.ref_xy.copy(), core.com.v_ref.copy(), core.feet.anchor_w.copy())

@@ -65,8 +65,8 @@ def build():
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
                            walk_accel_mps2=0.5, vel_limit_mps=VEL_LIMIT, 
-                           contact_detector=contact_detector,  walk_gait="run",
-                           residual=True, k_pos=6.0, dv_max=0.1))
+                           contact_detector=contact_detector,  walk_gait="walk", run_gait="run",
+                           residual=True, k_pos=8.0, dv_max=0.1))
     core.reset(data.subtree_com[body_id].copy(), np.zeros(3), imu.read())
 
     return model, data, body_id, core, lc, imu
@@ -120,6 +120,7 @@ def sim():
     stats = []
     estimator_log = []
     replay_log = []
+    late_t = np.zeros(4)
 
     try:
         with mujoco.viewer.launch_passive(model, data) as viewer:
@@ -158,6 +159,7 @@ def sim():
                     accel_z=imu.accel_m_s2[2], # should be ~9.81
                     cmd_v=cmd_v,
                     stance_v_des=lc.v_des_dbg,
+                    walk_gait=core.scheduler.gait.name,
                     duty=core.gait.duty_dbg,
                     period=core.gait.period_dbg,
                     com_lag_x_dbg=core.com.lag_x_dbg,
@@ -192,7 +194,7 @@ def sim():
                             t_walk = data.time
                         if t_walk is not None and not walk_stopped:
                             cmd_v = min(RUN_SPEED_M, WALK_SPEED_M + 0.033 * (data.time - t_walk))   # about 3.3 s ramp
-                            # cmd_v = WALK_SPEED_M
+                            cmd_v = WALK_SPEED_M
                             core.set_velocity((cmd_v, 0.0))
                             if data.time - t_walk > WALK_TIME_S:
                                 core.set_velocity((0.0, 0.0))
@@ -219,18 +221,24 @@ def sim():
                     # for i in np.flatnonzero(core.scheduler.touchdown):
                     #     print(i, round(float(prog[i]), 2), bool(core.touchdown.contact[i]))
 
-                    st = np.flatnonzero(core.scheduler.stance)
-                    two = len(st) == 2
-                    if two and not was_two:
-                        f = foot_pos_world(core.state, core.lc.foot_pos_body_m())
-                        u = f[st[1], :2] - f[st[0], :2]
-                        n = np.array([-u[1], u[0]]) / np.linalg.norm(u)
-                        h = np.array([np.cos(core.state.yaw), np.sin(core.state.yaw)])
-                        n = n if n @ h > 0 else -n
-                        ahead = n @ (data.subtree_com[body_id][:2] - f[st[0], :2])
-                        print(f"duty={core.scheduler.gait.duty:.3f} ahead={ahead*1000:+.0f}mm "
-                            f"v_ref={h @ core.com.v_ref:.3f} v={h @ data.qvel[:2]:.3f}")
-                    was_two = two
+                    # st = np.flatnonzero(core.scheduler.stance)
+                    # two = len(st) == 2
+                    # if two and not was_two:
+                    #     f = foot_pos_world(core.state, core.lc.foot_pos_body_m())
+                    #     u = f[st[1], :2] - f[st[0], :2]
+                    #     n = np.array([-u[1], u[0]]) / np.linalg.norm(u)
+                    #     h = np.array([np.cos(core.state.yaw), np.sin(core.state.yaw)])
+                    #     n = n if n @ h > 0 else -n
+                    #     ahead = n @ (data.subtree_com[body_id][:2] - f[st[0], :2])
+                    #     print(f"legs={st.tolist()} late={core.scheduler.late.astype(int).tolist()} "
+                    #         f"ahead={ahead*1000:+.0f}mm lag_x={core.com.lag_x_dbg*1000:+.0f}mm "
+                    #         f"v_ref={h @ core.com.v_ref:.3f} v={h @ data.qvel[:2]:.3f}")
+                    # was_two = two
+
+                    late = core.scheduler.late
+                    for i in np.flatnonzero((late_t > 0) & ~late):
+                        print(f"leg {i} late {late_t[i]*1000:.0f} ms")
+                    late_t = np.where(late, late_t + dt, 0.0)
 
                     if core.mode.name == "WALK" and data.time - t_walk > 4.0 and not walk_stopped:
                         h = np.array([np.cos(core.state.yaw), np.sin(core.state.yaw)])

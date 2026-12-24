@@ -29,7 +29,15 @@ WALK_CONFIG = StateMPCConfig(
 )
 # Same weights as walking; two feet carry the body at duty ~0.5, so f_max must come up (set it where the mass is known):
 #   MPC_CONFIGS["run"] = replace(RUN_CONFIG, f_max=1.0 * G * mass)
-RUN_CONFIG = replace(WALK_CONFIG)
+
+RUN_CONFIG = StateMPCConfig(
+    np.array([5, 40, 100,     # roll, pitch, yaw
+              30, 30, 50,      # x, y, z
+              1, 1, 1,         # wx, wy, wz
+              100, 10, 5,       # vx, vy, vz
+              0]),
+    1e-6, 2e-3
+)
 
 # gait name -> MPC weights; Core looks this up (STAND mode always uses "stand")
 MPC_CONFIGS = {"stand": STAND_CONFIG, "walk": WALK_CONFIG, "run": RUN_CONFIG}

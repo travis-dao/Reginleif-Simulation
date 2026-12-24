@@ -82,7 +82,7 @@ class SwingCoordinator:
         its landing target. Re-done every solve so it follows the current command. Returns the 
         plan the MPC problem is built from."""
         gait = self.scheduler.gait
-        if gait.name != self._walk_gait:
+        if gait.name == "stand":
             gait = self.scheduler.gaits[self._walk_gait]
         T_swing = (1.0 - gait.duty) * ctx.period_latched
         T_stance = gait.duty * ctx.period_latched
