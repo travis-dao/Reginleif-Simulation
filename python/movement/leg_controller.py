@@ -79,7 +79,7 @@ class LegController:
         self.kp_hold = 300.0                 # N/m   Cartesian stiffness toward the nominal foot position
         self.kd_hold = 5.0                   # N s/m
 
-        self.kp_swing = 600.0                # N/m   swing foot tracking (tune up if the foot lags)
+        self.kp_swing = 2000.0                # N/m   swing foot tracking (tune up if the foot lags)
         self.kd_swing = 10.0                  # N s/m
 
         self.kp_walk = 600.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose

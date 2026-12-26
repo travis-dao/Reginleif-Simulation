@@ -75,7 +75,7 @@ class Core:
         # gait + trajectory
         self.swing = SwingPlanner()
         self.scheduler = ContactScheduler()
-        self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s, run_gait=cfg.run_gait)
+        self.gait = GaitPolicy(self.scheduler, self.swing, cfg.period_range_s, walk_gait=cfg.walk_gait, run_gait=cfg.run_gait)
         self.com = CoMReference(walk_accel_mps2=cfg.walk_accel_mps2, max_lag_m=cfg.ref_max_lag_m)
         self.touchdown = TouchdownMonitor(detector=cfg.contact_detector)
         self.feet = SwingCoordinator(

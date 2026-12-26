@@ -80,14 +80,15 @@ def min_feet_down(gait: GaitParams, n: int = 720) -> int:
 def blend_gait(target: GaitParams, duty: float, walk_late_s: float) -> GaitParams:
     duty = round(duty, 6)
     a = (0.75 - duty) / (0.75 - target.duty)     # 0 = walk timing, 1 = run
-    return replace(target, duty=duty, offsets=skewed_offsets(duty, 0.01 * a), max_late_s=(1 - a) * walk_late_s + a * target.max_late_s)
+    return replace(target, duty=duty, offsets=sequential_offsets(duty), max_late_s=(1 - a) * walk_late_s + a * target.max_late_s)
 
 STAND_PERIOD_S = 1.0   # any positive value
 
 GAITS: Dict[str, GaitParams] = {
     "stand": GaitParams("stand", 1.0, (0.0, 0.0, 0.0, 0.0)),
     "walk": GaitParams("walk", WALK_DUTY, (0.75, 0.25, 0.5, 0.0), trust_s=0.05, max_late_s=0.05),
-    "run": GaitParams("run", RUN_DUTY, skewed_offsets(RUN_DUTY, guard=0.01), trust_s=0.03, max_late_s=0.08),
+    # "run": GaitParams("run", RUN_DUTY, skewed_offsets(RUN_DUTY, guard=0.01), trust_s=0.03, max_late_s=0.08),
+    "run": GaitParams("run", RUN_DUTY, sequential_offsets(RUN_DUTY), trust_s=0.03, max_late_s=0.08),
 }
 
 
@@ -241,6 +242,14 @@ class ContactScheduler:
         curr_local_phase = (self.phase + offset) % 1.0
         out = []                                      # result: one [FL, FR, BR, BL] row per MPC step
         skip = self._skip.copy()                      # legs still sitting out their first swing
+
+        t_wrap = (1.0 - self.phase) * self._period
+        next_gait, next_period = gait, self._period
+        if self.is_walking:
+            next_gait = self._blended(self.gaits[self._next_gait or gait.name])
+            if self._period_cmd is not None:
+                next_period = self._period_cmd
+
         for k in range(n):
             tau = k * dt
             if tau < self._delay:                     # step falls inside the start delay -> all feet down
@@ -253,7 +262,11 @@ class ContactScheduler:
                 swing = (~self.stance) & (tau_eff < remaining)   # leg is in swing now and its swing hasn't ended by tau_eff
                 stance = ~swing                       # everything else is in stance
             else:                                     # normal gait
-                nominal = ((self.phase + tau_eff / self._period + offset) % 1.0) < gait.duty
+                if tau_eff < t_wrap:
+                    g, ph = gait, self.phase + tau_eff / self._period
+                else:
+                    g, ph = next_gait, (tau_eff - t_wrap) / next_period
+                nominal = ((ph + np.asarray(g.offsets)) % 1.0) < g.duty
                 stance = nominal | skip
                 skip = skip & ~nominal
             if self.late.any():

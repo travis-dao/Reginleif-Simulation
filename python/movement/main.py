@@ -66,7 +66,7 @@ def build():
     core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
                            walk_accel_mps2=0.5, vel_limit_mps=VEL_LIMIT, 
                            contact_detector=contact_detector,  walk_gait="walk", run_gait="run",
-                           residual=True, k_pos=8.0, dv_max=0.1))
+                           residual=True, k_pos=8.0, dv_max=0.2))
     core.reset(data.subtree_com[body_id].copy(), np.zeros(3), imu.read())
 
     return model, data, body_id, core, lc, imu
@@ -194,7 +194,7 @@ def sim():
                             t_walk = data.time
                         if t_walk is not None and not walk_stopped:
                             cmd_v = min(RUN_SPEED_M, WALK_SPEED_M + 0.033 * (data.time - t_walk))   # about 3.3 s ramp
-                            cmd_v = WALK_SPEED_M
+                            # cmd_v = WALK_SPEED_M
                             core.set_velocity((cmd_v, 0.0))
                             if data.time - t_walk > WALK_TIME_S:
                                 core.set_velocity((0.0, 0.0))
