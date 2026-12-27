@@ -54,7 +54,7 @@ def build():
         mass=mass, I_body=util.subtree_inertia(model, data, body_id), mu=0.4,
         f_min=0.0, f_max=float(mass * G * 2.5 / 4)
     ))
-    MPC_CONFIGS["run"] = replace(RUN_CONFIG, f_max=mass * G * 1.0)
+    MPC_CONFIGS["run"] = replace(RUN_CONFIG, f_max=mass * G * 0.75)
     # CoM offset in the body frame at the neutral pose (subtree CoM: matches the mass and inertia above)
     R_b = data.xmat[body_id].reshape(3, 3)
     c_body = R_b.T @ (data.subtree_com[body_id] - data.xpos[body_id])
@@ -218,6 +218,20 @@ def sim():
                     core.sense(data)                         # measured foot contact -> touchdown gate
                     prog = core.scheduler.swing_progress()
                     core.update(dt)
+
+                    if core.mode.name == "WALK" and core.scheduler.gait.name == "run" and data.time - t_walk < 3.0:
+                        st = core.scheduler.stance
+                        if not st[2]:  # BR in the air
+                            f = foot_pos_world(core.state, core.lc.foot_pos_body_m())
+                            u = f[3, :2] - f[1, :2]                      # FR -> BL
+                            n = np.array([-u[1], u[0]]) / np.linalg.norm(u)
+                            if n @ [np.cos(core.state.yaw), np.sin(core.state.yaw)] < 0:
+                                n = -n
+                            ahead = n @ (core.state.pos[:2] - f[1, :2])  # negative = CoM behind the line
+                            print(f"t={data.time - t_walk:.3f} FL_down={st[0]} FL_contact={core.touchdown.contact[0]} "
+                                f"ahead={ahead*1000:+.0f}mm pitch={core.state.pitch:.3f} "
+                                f"fz={np.round(core.mpc_runner.f_world[:, 2], 1)}")
+
                     # for i in np.flatnonzero(core.scheduler.touchdown):
                     #     print(i, round(float(prog[i]), 2), bool(core.touchdown.contact[i]))
 
@@ -235,10 +249,10 @@ def sim():
                     #         f"v_ref={h @ core.com.v_ref:.3f} v={h @ data.qvel[:2]:.3f}")
                     # was_two = two
 
-                    late = core.scheduler.late
-                    for i in np.flatnonzero((late_t > 0) & ~late):
-                        print(f"leg {i} late {late_t[i]*1000:.0f} ms")
-                    late_t = np.where(late, late_t + dt, 0.0)
+                    # late = core.scheduler.late
+                    # for i in np.flatnonzero((late_t > 0) & ~late):
+                    #     print(f"leg {i} late {late_t[i]*1000:.0f} ms")
+                    # late_t = np.where(late, late_t + dt, 0.0)
 
                     if core.mode.name == "WALK" and data.time - t_walk > 4.0 and not walk_stopped:
                         h = np.array([np.cos(core.state.yaw), np.sin(core.state.yaw)])

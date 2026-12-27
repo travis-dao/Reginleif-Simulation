@@ -32,13 +32,15 @@ class SwingCoordinator:
     FootContext; this decides *where*. It never imports or calls back into Core.
     """
 
-    def __init__(self, scheduler, swing, touchdown, lc, walk_gait: str, mpc_dt: float, vel_filter_tau_s: float = 0.2):
+    def __init__(self, scheduler, swing, touchdown, lc, walk_gait: str, mpc_dt: float, vel_filter_tau_s: float = 0.05,
+                 retarget_until: float = 0.7):
         self.scheduler = scheduler
         self.swing = swing
         self.touchdown = touchdown
         self.lc = lc
         self._walk_gait = walk_gait
         self._mpc_dt = mpc_dt
+        self._retarget_until = retarget_until    # swing progress after which the target freezes; 0 = off
 
         # legs whose landing target is already planned; cleared at touchdown
         self.planned = np.zeros(NUM_LEGS, dtype=bool)
@@ -111,6 +113,8 @@ class SwingCoordinator:
                 self._plan_swing(tick, ctx, int(i), T_swing, T_stance, t_td=T_swing)
                 self.touchdown.on_liftoff(i)
 
+        self._retarget(tick, ctx)
+
         def plan_retry(i, T):
             self._plan_swing(tick, ctx, i, T, 0.0, t_td=T)
 
@@ -126,6 +130,19 @@ class SwingCoordinator:
                 p_ref[i], v_ref[i] = self.swing.sample(i, prog[i])
             self.swing_err[i] = float(np.linalg.norm(p_ref[i] - tick.foot_w[i]))
         return p_ref, v_ref
+
+    def _retarget(self, tick, ctx: FootContext) -> None:
+        """Move the landing xy of swinging feet using the latest state. Start point, ground z
+        and swing duration stay as set at liftoff."""
+        T_stance = self.scheduler.gait.duty * self.scheduler.period_s
+        prog = self.scheduler.swing_progress()
+        for i in np.flatnonzero(~self.scheduler.stance):
+            if not self.swing.active[i] or self.scheduler.late[i] or prog[i] >= self._retarget_until:
+                continue
+            start, z_g = self.swing.start[i].copy(), self.swing.target[i, 2]
+            T_swing = self.swing.T_sw[i]
+            self._plan_swing(tick, ctx, int(i), T_swing, T_stance, t_td=(1.0 - prog[i]) * T_swing)
+            self.swing.start[i], self.swing.target[i, 2] = start, z_g
 
     # ---------------------------------- tracking ----------------------------------
     def _track_velocity(self, v_xy: np.ndarray, dt: float) -> None:

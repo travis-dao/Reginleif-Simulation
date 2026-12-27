@@ -8,7 +8,7 @@ def speed(duty: float, swing_s):
 WALK_SWING_S = 0.25
 WALK_DUTY = 0.75
 RUN_SWING_S = 0.25
-RUN_DUTY = 0.70
+RUN_DUTY = 0.69
 
 WALK_SPEED_M = speed(WALK_DUTY, WALK_SWING_S)
 RUN_SPEED_M = speed(RUN_DUTY, RUN_SWING_S)

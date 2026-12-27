@@ -36,7 +36,7 @@ RUN_CONFIG = StateMPCConfig(
               1, 1, 1,         # wx, wy, wz
               100, 10, 5,       # vx, vy, vz
               0]),
-    1e-6, 2e-3
+    1e-6, 1e-3
 )
 
 # gait name -> MPC weights; Core looks this up (STAND mode always uses "stand")

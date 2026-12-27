@@ -66,3 +66,16 @@ estimator vel error [mm/s]  (est - true)
 xy drift: 8 mm over 1.34 m (0.6%)
 mean speed error -0.009465417285461665
 rms speed err, lag, roll, pitch [0.05065678 0.01378216 0.0097681  0.01148754]
+
+
+v_filt=0.2, retarget_until=0.0
+mean speed error -0.009532009607202852
+
+v_filt=0.2, retarget_until=0.7
+mean speed error 0.004217737182728428
+
+v_filt=0.05, retarget_until=0.0
+mean speed error -0.0250127521635673
+
+v_filt=0.05, retarget_until=0.7
+mean speed error -0.001311085834481919

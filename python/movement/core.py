@@ -81,6 +81,7 @@ class Core:
         self.feet = SwingCoordinator(
             scheduler=self.scheduler, swing=self.swing, touchdown=self.touchdown, lc=self.lc,
             walk_gait=cfg.walk_gait, mpc_dt=cfg.mpc.cfg.dt,
+            vel_filter_tau_s=0.05, retarget_until=0.7
         )
 
         self.lc.mass_kg = cfg.mpc.cfg.mass
