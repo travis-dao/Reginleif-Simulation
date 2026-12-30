@@ -18,7 +18,7 @@ import osqp
 import scipy.sparse as sp
 
 from ..util.const import G
-from .config import StateMpcConfig
+from .config import StateMPCConfig
 
 # ----------------------------------------------------------------------------
 # srb_model
@@ -132,6 +132,8 @@ class MPCResult:
     success: bool = False
     u0: Input = field(default_factory=Input)   # forces to apply now
     U: np.ndarray = field(default_factory=lambda: np.zeros(0))  # stacked solution, size 12*N
+    v0: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    v1: np.ndarray = field(default_factory=lambda: np.zeros(3))
     solve_time_ms: float = 0.0
 
 
@@ -143,9 +145,8 @@ class MPCConfig:
     I_body: np.ndarray = field(default_factory=lambda: np.eye(3))
     mu: float = 0.4
     f_min: float = 0.0
-    f_max: float = 30.0
-    # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
-    Q_diag: np.ndarray = field(default_factory=lambda: np.ones(NX))
+    f_max: float = 30.0                                             # mg * SCALE
+    Q_diag: np.ndarray = field(default_factory=lambda: np.ones(NX)) # [roll pitch yaw | x y z | wx wy wz | vx vy vz | g]
     R_weight: float = 1e-6
 
 
@@ -182,6 +183,8 @@ class MPC:
                 self.lb[row:row + PYRAMID_ROWS] = -INF
                 self.ub[row:row + PYRAMID_ROWS] = 0.0
 
+        self.f_max = self.cfg.f_max          # active force limit; cfg.f_max stays the hardware cap (HopController reads it)
+        self._applied_cfg = None
         # constant weights
         self.L_diag = np.tile(np.asarray(self.cfg.Q_diag, dtype=float), N)
         self.K_diag = np.full(NU * N, self.cfg.R_weight)
@@ -204,7 +207,12 @@ class MPC:
         self.solver_initialized = False
         self._solver = None
 
-    def set_state_config(self, cfg: StateMpcConfig) -> None:
+    def set_state_config(self, cfg: StateMPCConfig) -> None:
+        if cfg is self._applied_cfg:         # called every tick; the D matrices below are expensive
+            return
+        self._applied_cfg = cfg
+        self.f_max = self.cfg.f_max if cfg.f_max is None else float(cfg.f_max)
+
         # Q_diag weights
         self.cfg.Q_diag = cfg.Q_diag
         self.L_diag = np.tile(np.asarray(cfg.Q_diag, dtype=float), self.N)
@@ -254,13 +262,19 @@ class MPC:
         self.q -= 2.0 * self.DtW @ d0
 
     # -- 4: lb <= C U <= ub --------------------------------------------------
-    def build_constraints(self, p: MPCProblem) -> None:
-        for i in range(self.N):
-            for j in range(NUM_LEGS):
+    def build_constraints(self, p):
+        m = 4                                             # taper over ~80 ms
+        for j in range(NUM_LEGS):
+            lift = next((k for k in range(1, self.N)
+                        if p.contact[k-1][j] and not p.contact[k][j]), None)
+            for i in range(self.N):
                 r = CONSTRAINTS_PER_FOOT * (NUM_LEGS * i + j) + PYRAMID_ROWS
                 if p.contact[i][j]:
-                    self.lb[r], self.ub[r] = self.cfg.f_min, self.cfg.f_max
-                else:  # swing: fz pinned to 0 (pyramid then forces fx = fy = 0)
+                    ub = self.f_max
+                    if lift is not None and i < lift:
+                        ub *= min(1.0, (lift - i) / m)
+                    self.lb[r], self.ub[r] = self.cfg.f_min, ub
+                else:
                     self.lb[r], self.ub[r] = 0.0, 0.0
 
     # -- 5 -------------------------------------------------------------------
@@ -305,5 +319,9 @@ class MPC:
         res.U = self.U_sol.copy()
         res.u0 = Input.from_vector(self.U_sol[:NU])
         self.U_prev = self.U_sol.copy()
+        x0 = p.x0.to_vector()
+        x1 = self.A_qp[:NX] @ x0 + self.B_qp[:NX] @ self.U_sol
+        res.v0 = x0[IDX_VEL:IDX_VEL + 3].copy()
+        res.v1 = x1[IDX_VEL:IDX_VEL + 3].copy()
         res.solve_time_ms = (time.perf_counter() - t0) * 1000.0
         return res

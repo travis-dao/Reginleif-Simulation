@@ -8,9 +8,9 @@ from ..mpc.mpc import NUM_LEGS
 
 
 class TD(IntEnum):
-    """Per-leg touchdown state (only meaningful while the scheduler has the leg parked)."""
-    NONE = 0    # normal swing / stance: nominal timing is trusted
-    PROBE = 1   # swing is over but no confirmed contact: reach below the nominal ground
+    """Per-leg touchdown state (only meaningful while the leg is late: past its scheduled touchdown, no contact)."""
+    NONE = 0    # normal swing / stance
+    PROBE = 1   # swing is over but no confirmed contact: keep reaching below the nominal ground
     RETRY = 2   # probe timed out: lift and re-place the foot near its neutral position
 
 
@@ -18,7 +18,7 @@ class TD(IntEnum):
 class TouchdownConfig:
     confirm_s: float = 0.010
     overshoot_m: float = 0.005
-    probe_descent_mps: float = 0.1
+    probe_descent_mps: float = 0.25    # was 0.1: too slow to find the ground inside a short grace window
     probe_max_depth_m: float = 0.03
     timeout_s: float = 0.12
     retry_s: float = 0.25
@@ -27,7 +27,8 @@ class TouchdownConfig:
 
 class TouchdownMonitor:
     """Confirms landings from measured contact and drives the probe/retry behavior
-    for feet the scheduler is parked on."""
+    for every late foot (the scheduler flags it in `late`; the clock may keep running for
+    max_late_s, then parks, but the leg keeps reaching down the whole time)."""
 
     def __init__(self, cfg: TouchdownConfig = TouchdownConfig(), detector=None):
         self.cfg = cfg
@@ -74,9 +75,10 @@ class TouchdownMonitor:
     def on_liftoff(self, i: int) -> None:
         self._retries[i] = 0
 
-    # ---- parked leg
+    # ---- late leg
     def reference(self, i: int, dt: float, swing, plan_retry: Callable[[int, float], None]) -> Tuple[np.ndarray, np.ndarray]:
-        """Advance leg i's FSM one tick and return its swing reference (p, v)."""
+        """Advance late leg i's FSM one tick and return its swing reference (p, v). Starts from the swing target
+        (already overshoot_m below ground), holds xy and descends at probe_descent_mps up to probe_max_depth_m."""
         retry_u = self._advance(i, dt, plan_retry)
         if retry_u is not None:
             return swing.sample(i, retry_u)

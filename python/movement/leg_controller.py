@@ -19,10 +19,11 @@ class LegCommand:
     z_des_m: float = 0.0                                  # commanded body height (slewed by Core)
     roll_des: float = 0.0                                  # commanded body attitude, rad (slewed by Core)
     pitch_des: float = 0.0
+    yaw_des: float = 0.0          # commanded heading [rad]
+    yaw_rate_des: float = 0.0     # commanded yaw rate [rad/s]
     stance: np.ndarray = field(default_factory=lambda: np.ones(4, dtype=bool))   # effective contact (ContactScheduler)
     f_world: np.ndarray = field(default_factory=_z4)       # MPC ground force ON each foot, held between solves
     force_ramp: float = 0.0                                # 0 = static weight share, 1 = full MPC force
-    com_shift_w: np.ndarray = field(default_factory=lambda: np.zeros(2))   # CoM shift from the hold position, xy
     swing_p_w: np.ndarray = field(default_factory=_z4)     # swing foot reference [m]; only swing rows are used
     swing_v_w: np.ndarray = field(default_factory=_z4)     # [m/s]
     # walking: (com_ref_xy, com_ref_vel_xy, anchors_w (4,3)) = CoM reference and the world position each
@@ -79,15 +80,20 @@ class LegController:
 
         self.kp_hold = 300.0                 # N/m   Cartesian stiffness toward the nominal foot position
         self.kd_hold = 5.0                   # N s/m
-        self.kp_swing = 500.0                # N/m   swing foot tracking (tune up if the foot lags)
-        self.kd_swing = 5.0                  # N s/m
-        self.kp_walk = 300.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
-        self.kp_walk_z = 400.0               # N/m   walking stance z: legs hold the reference height / attitude
-        self.walk_err_max_m = 0.05           # per-axis clamp on the walking-stance position error
-        self.kd_joint = 0.6                 # walk/stand value; tune until body no longer oscillating
+
+        self.kp_swing = 2000.0                # N/m   swing foot tracking (tune up if the foot lags)
+        self.kd_swing = 10.0                  # N s/m
+
+        self.kp_walk = 600.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
+        self.kp_walk_z = 800.0               # N/m   walking stance z: legs hold the reference height / attitude
+        self.kd_walk_z = 100.0
+        self.k_yaw = 0.75                     # 0 = no yaw spring, 1 = full yaw correction
+
+        self.walk_err_max_m = 0.03           # per-axis clamp on the walking-stance position error
+        self.kd_joint = 0.60                 # walk/stand value; tune until body no longer oscillating
         self._damp_scale = 1.0               # slewed copy
         self.damp_slew_per_s = 20.0          # avoid torque steps at mode switches
-        self.tau_max_nm = MAX_TORQUE                # should match motor max torque
+        self.tau_max_nm = MAX_TORQUE         # should match motor max torque
         self.gravity_comp = True             # data.qfrc_bias (sim only; model it on hardware)
 
         self._state = State()
@@ -96,6 +102,13 @@ class LegController:
         self._foot_lf = [FK.solve_servo(i, self.driver.get_angles(i), BODY_COXA_X_MM, FEMUR_LENGTH_MM, TIBIA_LENGTH_MM, ANKLE_LENGTH_MM) for i in range(4)]
         self.last_tau = np.zeros((4, 3))
         self.last_tau_raw = np.zeros((4, 3))
+
+        self.f_floor_n = 2.0                 # min ground normal force on a stance foot [N], guard againt hovering feet (0 N) from MPC
+
+        self.mu = 0.4
+        self.clamp_friction = False
+
+        self.v_des_dbg = 0.0
 
     # --------------------------- queries ---------------------------
     def stance_flags(self) -> List[bool]:
@@ -160,7 +173,8 @@ class LegController:
     def _stance_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         s, c = self._state, self.cmd
         ramp = c.force_ramp
-        kd = self.kd_hold
+        kp = np.array([self.kp_walk, self.kp_walk, self.kp_walk_z])
+        kd = np.array([self.kd_hold, self.kd_hold, self.kd_walk_z])
 
         # feed-forward: leg pushes the ground with -f (static weight share fades into the MPC force)
         f_static = np.array([0.0, 0.0, self.mass_kg * G / max(1, int(c.stance.sum()))])
@@ -168,8 +182,7 @@ class LegController:
 
         if c.walk_ref is None:
             # hold: nominal foot for the commanded pose, spring fades out as the MPC force fades in
-            d = self.nominal_foot_body_m(i) - rot_from_rpy(np.array([0.0, 0.0, s.yaw])).T @ np.array([*c.com_shift_w, 0.0])
-            p_des = rot_from_rpy(np.array([c.roll_des, c.pitch_des, 0.0])).T @ d
+            p_des = rot_from_rpy(np.array([c.roll_des, c.pitch_des, 0.0])).T @ self.nominal_foot_body_m(i)
             v_des = np.zeros(3)
             kp = np.full(3, self.kp_hold * (1.0 - ramp) * c.hold_gain_scale[0])
             kd = self.kd_hold * c.hold_gain_scale[1]
@@ -177,15 +190,26 @@ class LegController:
         else:
             # walk: pose impedance about the reference body pose; foot sweeps back at the reference velocity
             ref_xy, vref_xy, anchors = c.walk_ref
-            R_ref = rot_from_rpy(np.array([c.roll_des, c.pitch_des, s.yaw]))
+            yaw_err = np.arctan2(np.sin(c.yaw_des - s.yaw), np.cos(c.yaw_des - s.yaw))   # wrapped to +-pi
+            R_ref = rot_from_rpy(np.array([c.roll_des, c.pitch_des, s.yaw + self.k_yaw * yaw_err]))
             p_des = R_ref.T @ (anchors[i] - np.array([*ref_xy, c.z_des_m]))
-            w_b = R_bw.T @ s.angular_vel
+            w = s.angular_vel
+            w_b = R_bw.T @ np.array([w[0], w[1], c.yaw_rate_des])   # world frame: desired yaw rate replaces measured
             v_des = R_bw.T @ np.array([-vref_xy[0], -vref_xy[1], 0.0]) - np.cross(w_b, p_des)
-            kp = np.array([self.kp_walk, self.kp_walk, self.kp_walk_z])
+            self.v_des_dbg = v_des
             lim = self.walk_err_max_m
 
         e = np.clip(p_des - p, -lim, lim)
-        return F_ff + kp * e + kd * (v_des - v)
+        F = F_ff + kp * e + kd * (v_des - v)
+
+        # the ground can only push: ground normal = -F_w[2] must stay >= f_floor
+        F_w = R_bw @ F
+        F_w[2] = min(F_w[2], -self.f_floor_n)
+        if self.clamp_friction and c.walk_ref is not None:
+            ft, ft_max = np.linalg.norm(F_w[:2]), self.mu * -F_w[2]
+            if ft > ft_max:
+                F_w[:2] *= ft_max / ft
+        return R_bw.T @ F_w
 
     def _swing_force(self, i: int, p: np.ndarray, v: np.ndarray, R_bw: np.ndarray) -> np.ndarray:
         """Cartesian PD in the body frame toward the world-frame swing reference.

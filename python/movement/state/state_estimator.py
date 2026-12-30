@@ -1,5 +1,5 @@
 """
-Python port of the Cheetah-style kinematic Kalman filter (state_estimator.cpp/.h).
+Cheetah-style kinematic Kalman filter
 
     x = [ p_body(3), v_body(3), p_foot_FL(3), p_foot_FR(3), p_foot_BR(3), p_foot_BL(3) ]  (world, m)
 
@@ -47,6 +47,9 @@ class EstimatorConfig:
     meas_foot_pos: float = 0.001
     meas_foot_vel: float = 0.1
     meas_foot_height: float = 0.001
+
+    use_accel: bool = True             # predict with the accelerometer (needs imu.accel_m_s2); else constant velocity
+    process_vel_accel: float = 0.1     # velocity process noise when the accelerometer drives the predict (tune)
 
     high_suspect: float = 100.0        # noise multiplier (1 + (1-trust)*k) for non-stance feet
     touchdown_trust_s: float = 0.05    # trust ramps 0 -> 1 over this time after touchdown
@@ -130,12 +133,18 @@ class StateEstimator:
         A = np.eye(NS)
         A[0:3, 3:6] = dt * np.eye(3)
         self.x = A @ self.x
-        if not any(c.stance_fn()):           # flight: nothing to read velocity from, so integrate gravity
+        accel = getattr(imu, "accel_m_s2", None)          # specific force, body axes (reads +g up at rest)
+        use_acc = c.use_accel and accel is not None
+        if use_acc:
+            a_w = R @ np.asarray(accel, dtype=float) + np.array([0.0, 0.0, c.gravity_z])
+            self.x[0:3] += 0.5 * a_w * dt * dt            # A already added v_old * dt
+            self.x[3:6] += a_w * dt
+        elif not any(c.stance_fn()):         # no accelerometer: in flight at least integrate gravity
             self.x[5] += c.gravity_z * dt
 
         q_diag = np.zeros(NS)
         q_diag[0:3] = dt * c.process_pos
-        q_diag[3:6] = dt * c.process_vel
+        q_diag[3:6] = dt * (c.process_vel_accel if use_acc else c.process_vel)
         for i in range(NL):
             s = 1.0 + (1.0 - self.trust[i]) * c.high_suspect
             q_diag[6 + 3 * i: 9 + 3 * i] = dt * c.process_foot * s
@@ -211,32 +220,3 @@ class StateEstimator:
         s.roll, s.pitch, s.yaw = map(float, rpy)
         s.angular_vel = R @ gyro      # world frame, as the MPC expects
         s.g = self.cfg.gravity_z
-
-
-# ----------------------------------------------------------------------
-# MuJoCo adapters
-# ----------------------------------------------------------------------
-class MujocoFootKinematics:
-    """
-    Stand-in for LegController::footPositionsBody().
-
-    Returns foot positions in the body frame [m]. `foot_ids` are MuJoCo site ids (default)
-    or geom ids (kind="geom"), ordered to match the estimator's leg order (FL, FR, BR, BL).
-
-    The body-frame origin is taken as the body's CoM (data.xipos), matching the estimator's
-    assumption. Use origin="frame" to use the body frame origin (data.xpos) instead.
-    """
-
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, body_id: int, foot_ids: Sequence[int], kind: str = "site", origin: str = "com"):
-        assert len(foot_ids) == NL
-        self.model, self.data, self.body_id = model, data, body_id
-        self.foot_ids = list(foot_ids)
-        self.kind = kind
-        self.origin = origin
-
-    def __call__(self) -> np.ndarray:
-        d = self.data
-        R = d.xmat[self.body_id].reshape(3, 3)                  # body -> world
-        origin = d.xipos[self.body_id] if self.origin == "com" else d.xpos[self.body_id]
-        world = d.site_xpos if self.kind == "site" else d.geom_xpos
-        return np.array([R.T @ (world[i] - origin) for i in self.foot_ids])

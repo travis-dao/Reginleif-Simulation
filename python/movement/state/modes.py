@@ -68,7 +68,8 @@ class StartMode(ModeState):
         core.com.begin_walk()
 
     def predict_com(self, core, tick, t_ahead):
-        return core.com_at(tick, t_ahead)[0]
+        lag_vec = core.com.ref_xy - (tick.s0.pos[:2] - core._lean_p)
+        return core.com_at(tick, t_ahead)[0] - lag_vec
 
 
 class WalkMode(ModeState):
@@ -85,10 +86,12 @@ class WalkMode(ModeState):
         return Mode.STAND if (sch.is_standing and sch.stance.all()) else None
 
     def exit(self, core, tick):
+        core._lean = 0.0
         core.com.stop()
 
     def predict_com(self, core, tick, t_ahead):
-        return core.com_at(tick, t_ahead)[0]
+        lag_vec = core.com.ref_xy - (tick.s0.pos[:2] - core._lean_p)
+        return core.com_at(tick, t_ahead)[0] - lag_vec
 
     def walk_ref(self, core):
         return (core.com.ref_xy.copy(), core.com.v_ref.copy(), core.feet.anchor_w.copy())

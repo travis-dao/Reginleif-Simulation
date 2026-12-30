@@ -17,7 +17,7 @@ from .state.modes import Mode, ModeState, make_modes
 from .gait.contact_scheduler import ContactScheduler
 from .gait.gait_policy import GaitPolicy
 
-from .trajectory.planners import SwingPlanner
+from .trajectory.planners import SwingPlanner, SwingConfig
 from .trajectory.touchdown import TouchdownMonitor
 from .trajectory.swing_coordinator import SwingCoordinator, FootContext
 from .trajectory.hop import HopController, HopConfig
@@ -44,12 +44,16 @@ class CoreConfig:
     solve_period_s: float = 0.03
     ramp_s: float = 1.0
     start_delay_s: float = 0.3                  # STAND -> WALK ramp duration
-    walk_accel_mps2: float = 0.5           # CoM reference acceleration limit while walking
+    walk_accel_mps2: float = 1.0           # CoM reference acceleration limit while walking
     vel_limit_mps: float = 0.3           # clamp on the commanded speed
     walk_gait: str = "walk"
-    period_range_s: Tuple[float, float] = (0.8, 5.0)   # gait period limits (fast, slow)
-    ref_max_lag_m: float = 0.04          # WALK: the CoM reference may lead the measured CoM by at most this
+    run_gait: str = "run"                  # used above WALK_SPEED_M
+    period_range_s: Tuple[float, float] = (0.3, 5.0)   # gait period limits (fast, slow)
+    ref_max_lag_m: float = 0.015          # WALK: the CoM reference may lead the measured CoM by at most this
     contact_detector: Optional[FootContactDetector] = None   # if given, call core.sense(data) every tick
+    residual: bool = False
+    k_pos: float = 2.0      # 1/s
+    dv_max: float = 0.10    # m/s
 
 
 class Core:
@@ -71,12 +75,13 @@ class Core:
         # gait + trajectory
         self.swing = SwingPlanner()
         self.scheduler = ContactScheduler()
-        self.gait = GaitPolicy(self.scheduler, self.swing, cfg.walk_gait, cfg.period_range_s)
+        self.gait = GaitPolicy(self.scheduler, self.swing, cfg.period_range_s, walk_gait=cfg.walk_gait, run_gait=cfg.run_gait)
         self.com = CoMReference(walk_accel_mps2=cfg.walk_accel_mps2, max_lag_m=cfg.ref_max_lag_m)
         self.touchdown = TouchdownMonitor(detector=cfg.contact_detector)
         self.feet = SwingCoordinator(
             scheduler=self.scheduler, swing=self.swing, touchdown=self.touchdown, lc=self.lc,
             walk_gait=cfg.walk_gait, mpc_dt=cfg.mpc.cfg.dt,
+            vel_filter_tau_s=0.05, retarget_until=0.7
         )
 
         self.lc.mass_kg = cfg.mpc.cfg.mass
@@ -85,14 +90,23 @@ class Core:
         self.estimator = StateEstimator(EstimatorConfig(
             foot_rel_body_fn=self.lc.foot_pos_body_m,
             stance_fn=self.lc.stance_flags,
+            # process_pos=3.7,
+            process_vel_accel=0.265,
+            process_foot=12,
+            meas_foot_pos=0.000769,
+            meas_foot_vel=0.0125,
+            meas_foot_height=0.000349,
+            high_suspect=80.6,
         ))
         self.state: State = self.estimator.state
         self._modes = make_modes()
         self.mode = Mode.STAND                          # current mode
         self._state: ModeState = self._modes[self.mode] # mode -> move_ state
 
-        self.lean_m = 0.015           # forward CoM offset while walking [m]
-        self.lean_rate_mps = 0.05     # how fast the lean ramps in/out [m/s]
+        self.lean_m = 0.020           # forward CoM offset while walking [m]
+        self.mpc_ref_follow = 0.0     # 0 = MPC only sees where the body should move over the horizon (vel tracker w/ pos err removed)
+                                      # 1 = MPC pulls the body toward the integrated reference
+        self.lean_rate_mps = 0.08     # how fast the lean ramps in/out [m/s]
         self._lean = 0.0              # current lean, heading-x [m]
         self._lean_p = np.zeros(2)    # current lean, world xy (set each tick)
 
@@ -100,6 +114,13 @@ class Core:
         self.hop_pending = False
         self.hop_push_g = None
         self.hop_push_xy = None
+
+
+        self._res, self._res_age = None, 0.0
+        self.lc.mu = cfg.mpc.cfg.mu
+        self.lc.clamp_friction = cfg.residual
+
+        self._tick = None              # debugging purposes
 
     @property
     def swing_err(self) -> np.ndarray:             # log: |swing ref - foot| per leg
@@ -157,9 +178,11 @@ class Core:
         self.com.engage(self.state.pos[:2])
         self.t_engaged = 0.0
         self.mpc_runner.reset()
+        self._res, self._res_age = None, 0.0
         self._engaged = True
 
     def estimate(self, dt_s: float, imu: ImuData) -> State:
+        self.estimator.cfg.touchdown_trust_s = self.scheduler.gait.trust_s
         self.state = self.estimator.update(dt_s, imu)
         return self.state
 
@@ -179,9 +202,10 @@ class Core:
 
     def update(self, dt_s: float) -> Optional[MPCResult]:
         tick = self._begin_tick(dt_s) # frozen state for this dt
+        self._tick = tick
 
         self._update_mode(tick)
-        self.mpc.set_state_config(STAND_CONFIG if self.mode == Mode.STAND else WALK_CONFIG)
+        self.mpc.set_state_config(MPC_CONFIGS.get("stand" if self.mode == Mode.STAND else self.scheduler.gait.name, WALK_CONFIG))
         self._update_lean(tick.dt)
         self._lean_p = self.lean_xy(tick)
         self._update_foot_placement_cmd(tick)
@@ -198,6 +222,10 @@ class Core:
         )
 
         res = self._step_solve(tick)    # mpc solve
+        if res is not self._res:
+            self._res, self._res_age = res, 0.0
+        else:
+            self._res_age += tick.dt
 
         self._publish(swing_p, swing_v) # update new leg command
         return res
@@ -208,12 +236,20 @@ class Core:
         cmd.stance = self.scheduler.stance.copy()
         cmd.z_des_m = self.body_cmd.z_ref
         cmd.roll_des, cmd.pitch_des = self.body_cmd.roll_ref, self.body_cmd.pitch_ref
+        cmd.yaw_des = self._tick.motion.yaw
+        cmd.yaw_rate_des = self._tick.motion.yaw_rate
         cmd.swing_p_w, cmd.swing_v_w = swing_p_w, swing_v_w
 
         wr = self._state.walk_ref(self)
         if wr is not None:
             ref, vref, anchors = wr
-            wr = (ref + self._lean_p, vref, anchors)
+            if not self.cfg.residual:
+                wr = (ref + self._lean_p, vref, anchors)
+            else:
+                if self._res is not None:
+                    a = min(1.0, self._res_age / self.mpc.cfg.dt)
+                    vref = ((1 - a) * self._res.v0 + a * self._res.v1)[:2]
+                wr = (self._tick.s0.pos[:2].copy(), vref, anchors)
         cmd.walk_ref = wr
 
         cmd.f_world = self.mpc_runner.f_world.copy()
@@ -273,19 +309,26 @@ class Core:
             heading_rot2=tick.motion.rot2,
             period_latched=self.gait.period(tick.motion.gait_speed, latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
-            yaw_rate=tick.motion.yaw_rate
+            yaw_rate=tick.motion.yaw_rate,
         )
 
     def lean_xy(self, tick: Tick) -> np.ndarray:
         return self._lean * tick.motion.rot2[:, 0]          # heading x axis in world
 
     def _update_lean(self, dt: float) -> None:
-        walking = self.mode == Mode.WALK and not self.scheduler.is_stopping
-        target = self.lean_m if walking else 0.0
-        step = self.lean_rate_mps * dt
-        self._lean += float(np.clip(target - self._lean, -step, step))
+        leaning = (self.mode in [Mode.WALK] and not self.scheduler.is_stopping) # can't add in START cuz mpc sees it
+        lean_step = self.lean_rate_mps * dt
+        lean_target = self.lean_m if leaning else 0.0
+        self._lean += float(np.clip(lean_target - self._lean, -lean_step, lean_step))
 
     def com_mpc_at(self, tick: Tick, t_ahead: float):
-        """MPC reference = walk reference + a constant lean. com_at / _predict_com stay lean-free."""
         pos, vel = self.com_at(tick, t_ahead)
-        return pos + self.lean_xy(tick), vel
+        if self.mode != Mode.WALK:
+            return pos + self.lean_xy(tick), vel
+        p0, _ = self.com_at(tick, 0.0)
+        body = tick.s0.pos[:2]
+        if not self.cfg.residual:
+            a = self.mpc_ref_follow
+            return body + a * (p0 - body) + (pos - p0), vel
+        dv = np.clip(self.cfg.k_pos * (p0 + self._lean_p - body), -self.cfg.dv_max, self.cfg.dv_max) # MPC deals with lag & lean
+        return body + (pos - p0) + dv * t_ahead, vel + dv

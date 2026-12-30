@@ -139,9 +139,9 @@ class LegDriver:
             self._ankle_act.append(aid)
             self._ankle_q.append(model.jnt_qposadr[jid])
             self._ankle_dof.append(model.jnt_dofadr[jid])
-        self.kp_ankle = 3.0        # Nm/rad, tune
-        self.kd_ankle = 0.05       # Nm s/rad
-        self.tau_max_ankle = 3.0   # Nm, tune
+        self.kp_ankle = 10.0        # Nm/rad, tune
+        self.kd_ankle = 0.5       # Nm s/rad
+        self.tau_max_ankle = 17.0   # Nm, tune
 
     def set_torques(self, leg_idx: int, tau_nm) -> None:
         """Joint torques (Nm), servo-joint convention (same sign as the angles get_angles reports)."""
