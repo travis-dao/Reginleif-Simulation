@@ -59,6 +59,7 @@ def build():
     R_b = data.xmat[body_id].reshape(3, 3)
     c_body = R_b.T @ (data.subtree_com[body_id] - data.xpos[body_id])
     lc = LegController(model, data, mass_kg=mass, com_offset_m=c_body, com_model=CoMModel(model, body_id))
+    lc.nom_offset_xy[:, 0] = -5.0 * MM_TO_M
     imu = Imu(model, data, "base_link", gyro_sensor="imu_ang_vel", accel_sensor="imu_lin_acc")
     contact_detector = FootContactDetector(model)
 

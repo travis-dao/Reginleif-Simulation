@@ -87,7 +87,7 @@ class LegController:
         self.kp_walk = 600.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
         self.kp_walk_z = 800.0               # N/m   walking stance z: legs hold the reference height / attitude
         self.kd_walk_z = 100.0
-        self.k_yaw = 0.5                     # 0 = no yaw spring, 1 = full yaw correction
+        self.k_yaw = 0.75                     # 0 = no yaw spring, 1 = full yaw correction
 
         self.walk_err_max_m = 0.03           # per-axis clamp on the walking-stance position error
         self.kd_joint = 0.60                 # walk/stand value; tune until body no longer oscillating
