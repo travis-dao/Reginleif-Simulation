@@ -164,14 +164,14 @@ def sim():
                     period=core.gait.period_dbg,
                     com_lag_x_dbg=core.com.lag_x_dbg,
                     swing_err=np.round(core.swing_err.max(), 3),
-                    lean=core._lean
+                    lean=core._lean,
                 )
 
                 # Engage MPC once the robot has settled.
                 if not mpc_active:
                     if data.time > config.SETTLE_TIME_S and np.linalg.norm(s.linear_vel) < config.SETTLE_VEL:
                         z0 = core.latch_height()
-                        core.set_attitude(0.0, 0.1)
+                        core.set_attitude(0.0, np.deg2rad(5.0))
                         core.engage()                      # latches yaw/hold point and restarts the force ramp
                         mpc_active = True
 
@@ -216,43 +216,12 @@ def sim():
                     #     print(f"max torque={lc.last_tau_raw.max()}")
 
                     core.sense(data)                         # measured foot contact -> touchdown gate
-                    prog = core.scheduler.swing_progress()
                     core.update(dt)
 
-                    if core.mode.name == "WALK" and core.scheduler.gait.name == "run" and data.time - t_walk < 3.0:
-                        st = core.scheduler.stance
-                        if not st[2]:  # BR in the air
-                            f = foot_pos_world(core.state, core.lc.foot_pos_body_m())
-                            u = f[3, :2] - f[1, :2]                      # FR -> BL
-                            n = np.array([-u[1], u[0]]) / np.linalg.norm(u)
-                            if n @ [np.cos(core.state.yaw), np.sin(core.state.yaw)] < 0:
-                                n = -n
-                            ahead = n @ (core.state.pos[:2] - f[1, :2])  # negative = CoM behind the line
-                            print(f"t={data.time - t_walk:.3f} FL_down={st[0]} FL_contact={core.touchdown.contact[0]} "
-                                f"ahead={ahead*1000:+.0f}mm pitch={core.state.pitch:.3f} "
-                                f"fz={np.round(core.mpc_runner.f_world[:, 2], 1)}")
-
-                    # for i in np.flatnonzero(core.scheduler.touchdown):
-                    #     print(i, round(float(prog[i]), 2), bool(core.touchdown.contact[i]))
-
-                    # st = np.flatnonzero(core.scheduler.stance)
-                    # two = len(st) == 2
-                    # if two and not was_two:
-                    #     f = foot_pos_world(core.state, core.lc.foot_pos_body_m())
-                    #     u = f[st[1], :2] - f[st[0], :2]
-                    #     n = np.array([-u[1], u[0]]) / np.linalg.norm(u)
-                    #     h = np.array([np.cos(core.state.yaw), np.sin(core.state.yaw)])
-                    #     n = n if n @ h > 0 else -n
-                    #     ahead = n @ (data.subtree_com[body_id][:2] - f[st[0], :2])
-                    #     print(f"legs={st.tolist()} late={core.scheduler.late.astype(int).tolist()} "
-                    #         f"ahead={ahead*1000:+.0f}mm lag_x={core.com.lag_x_dbg*1000:+.0f}mm "
-                    #         f"v_ref={h @ core.com.v_ref:.3f} v={h @ data.qvel[:2]:.3f}")
-                    # was_two = two
-
-                    # late = core.scheduler.late
-                    # for i in np.flatnonzero((late_t > 0) & ~late):
-                    #     print(f"leg {i} late {late_t[i]*1000:.0f} ms")
-                    # late_t = np.where(late, late_t + dt, 0.0)
+                    late = core.scheduler.late
+                    for i in np.flatnonzero((late_t > 0) & ~late):
+                        print(f"leg {i} late {late_t[i]*1000:.0f} ms")
+                    late_t = np.where(late, late_t + dt, 0.0)
 
                     if core.mode.name == "WALK" and data.time - t_walk > 4.0 and not walk_stopped:
                         h = np.array([np.cos(core.state.yaw), np.sin(core.state.yaw)])
@@ -281,7 +250,9 @@ def sim():
             pickle.dump(replay_log, f)
         if stats:
             a = np.array(stats)
-            print("mean speed error", a[:, 0].mean())
+            keep_percent = 0.6
+            a = a[int(len(a) * (1 - keep_percent)):] # keep only last 60%, TODO -- fix handoff between walk and run, body falls backwards
+            print(f"mean speed error (last {keep_percent * 100}%)", a[:, 0].mean())
             print("rms speed err, lag, roll, pitch", np.sqrt((a**2).mean(axis=0)))
         state_visualizer.close()
         input_controller.stop()

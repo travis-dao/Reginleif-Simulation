@@ -1,115 +1,129 @@
-# python python/sim/util/log_plot.py --log python/sim/log/main.npz --t0 2 --t1 10
+# python python/sim/util/log_plot.py --log python/sim/log/main.npz --t0 6 --t1 9
 
 import argparse
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.widgets import CheckButtons
 
 LEG_NAMES = ("FL", "FR", "BR", "BL")
 
-
-def _plot_per_axis(tm, data, names, ylabel_fmt, title_fmt, xlabel="Time (s)"):
-    """One subplot per axis (x/y/z), all legs overlaid. data: (T, 4, 3)."""
-    fig, axes = plt.subplots(3, 1, sharex=True, figsize=(9, 7))
-    for j, (ax, name) in enumerate(zip(axes, names)):
-        for i, leg in enumerate(LEG_NAMES):
-            ax.plot(tm, data[:, i, j], label=leg)
-        ax.set_ylabel(ylabel_fmt.format(name))
-        ax.set_title(title_fmt.format(name))
-        ax.legend(ncol=4, loc="upper right")
-        ax.grid(True, alpha=0.3)
-    axes[-1].set_xlabel(xlabel)
-    fig.tight_layout()
-    return fig
+# Keys sharing a unit share a y-axis. "stance" is first so it is drawn underneath.
+UNITS = {
+    "stance": "Feet in stance",
+    "height": "Height (m)",
+    "vel": "Vertical velocity (m/s)",
+    "angle": "Angle (deg)",
+    "force": "Force (N)",
+    "foot": "Foot rel. hip (mm)",
+    "bool": "Solve success",
+}
 
 
-def _plot_diagnostics(d, mask, tm):
-    # Body height and reference.
-    fig, ax = plt.subplots(figsize=(9, 3.5))
-    ax.plot(tm, d["pos_z"][mask], label="pos_z")
-    ax.plot(tm, d["z_ref"][mask], "--", label="z_ref")
-    ax.set_ylabel("Height (m)")
-    ax.set_title("Body height vs reference")
-    ax.grid(True, alpha=0.3)
-    ax.legend()
-    fig.tight_layout()
+def build_signals(d, mask):
+    """Return {name: (unit, data, linestyle)}. data is (T,) or (T, 4) for per-leg."""
+    signals = {}
 
-    # Vertical velocity.
-    fig, ax = plt.subplots(figsize=(9, 3.2))
-    ax.plot(tm, d["vz"][mask], label="vz")
-    ax.axhline(0.0, color="black", linewidth=0.8)
-    ax.set_ylabel("Vertical velocity (m/s)")
-    ax.set_title("Body vertical velocity")
-    ax.grid(True, alpha=0.3)
-    ax.legend()
-    fig.tight_layout()
+    def add(name, key, unit, convert=lambda a: a, style="-"):
+        if key in d:
+            signals[name] = (unit, convert(d[key])[mask], style)
 
-    # Roll and pitch.
-    fig, ax = plt.subplots(figsize=(9, 3.2))
-    ax.plot(tm, d["roll"][mask], label="roll")
-    ax.plot(tm, d["pitch"][mask], label="pitch")
-    ax.set_ylabel("Angle (rad)")
-    ax.set_title("Body attitude")
-    ax.grid(True, alpha=0.3)
-    ax.legend()
-    fig.tight_layout()
+    def angle(a):
+        # Unwrap to avoid artificial jumps at +/- pi.
+        return np.rad2deg(np.unwrap(a))
 
-    # Sum of vertical foot forces against robot weight.
-    fig, ax = plt.subplots(figsize=(9, 3.5))
-    ax.plot(tm, d["fz_sum"][mask], label=r"sum of foot $F_z$")
-    ax.plot(tm, d["mg"][mask], "--", label=r"$m g$")
-    ax.set_ylabel("Force (N)")
-    ax.set_title(r"Total vertical ground force vs robot weight ($m g$)")
-    ax.grid(True, alpha=0.3)
-    ax.legend()
-    fig.tight_layout()
+    add("stance", "stance", "stance", lambda a: a.astype(float))
+    add("pos_z", "pos_z", "height")
+    add("z_ref", "z_ref", "height", style="--")
+    add("vz", "vz", "vel")
+    add("roll", "roll", "angle", angle)
+    add("pitch", "pitch", "angle", angle)
+    add("yaw", "yaw", "angle", angle)
+    for j, name in enumerate(("Fx", "Fy", "Fz")):
+        add(name, "forces", "force", lambda a, j=j: a[:, :, j])
+    add("fz_sum", "fz_sum", "force")
+    add("mg", "mg", "force", style="--")
+    for j, name in enumerate(("foot_x", "foot_y", "foot_z")):
+        add(name, "foot_hip", "foot", lambda a, j=j: a[:, :, j] * 1e3)
+    add("success", "success", "bool", lambda a: a.astype(float))
+    return signals
 
-    # Solver status is shown as a step plot so failed solves are visible.
-    fig, ax = plt.subplots(figsize=(9, 2.5))
-    ax.step(tm, d["success"][mask].astype(int), where="post", label="res.success")
-    ax.set_yticks([0, 1], labels=["False", "True"])
-    ax.set_ylim(-0.2, 1.2)
-    ax.set_ylabel("Solve status")
-    ax.set_title("MPC solve success")
-    ax.grid(True, alpha=0.3)
-    ax.legend()
-    fig.tight_layout()
 
-def _plot_stance_summary(d, mask, tm):
-    """Body height, stance pattern per leg, and total vertical force on one time axis."""
-    fig, (ax_z, ax_s, ax_f) = plt.subplots(
-        3, 1, sharex=True, figsize=(10, 8),
-        gridspec_kw={"height_ratios": [2, 1.5, 2]},
-    )
+class TogglePlot:
+    def __init__(self, tm, signals):
+        self.tm = tm
+        self.signals = signals
+        self.fig = plt.figure(figsize=(15, 8))
+        self.ax = self.fig.add_axes([0.2, 0.09, 0.7, 0.86])
+        self.twins = []
 
-    # Body height.
-    ax_z.plot(tm, d["pos_z"][mask], label="pos_z")
-    if "z_ref" in d:
-        ax_z.plot(tm, d["z_ref"][mask], "--", label="z_ref")
-    ax_z.set_ylabel("Height (m)")
-    ax_z.set_title("Body height")
-    ax_z.grid(True, alpha=0.3)
-    ax_z.legend(loc="upper right")
+        names = list(signals)
+        default_on = [n in ("stance", "yaw") for n in names]
+        self.fig.text(0.01, 0.965, "Signals", weight="bold")
+        self.key_boxes = CheckButtons(
+            self.fig.add_axes([0.01, 0.28, 0.1, 0.67]), names, default_on)
+        self.fig.text(0.01, 0.235, "Legs", weight="bold")
+        self.leg_boxes = CheckButtons(
+            self.fig.add_axes([0.01, 0.05, 0.1, 0.17]), LEG_NAMES, [True] * 4)
 
-    # Gait diagram: one row per leg, filled where the foot is in stance.
-    stance = d["stance"][mask].astype(float)  # (T, 4)
-    for i, leg in enumerate(LEG_NAMES):
-        ax_s.fill_between(tm, i, i + 0.8 * stance[:, i], step="post", alpha=0.8)
-    ax_s.set_yticks([i + 0.4 for i in range(4)], labels=LEG_NAMES)
-    ax_s.set_ylim(-0.1, 4)
-    ax_s.set_title("Feet in stance")
-    ax_s.grid(True, axis="x", alpha=0.3)
+        self.key_boxes.on_clicked(lambda _: self.draw())
+        self.leg_boxes.on_clicked(lambda _: self.draw())
+        self.draw(keep_xlim=False)
 
-    # Total commanded vertical force vs weight.
-    ax_f.plot(tm, d["fz_sum"][mask], label=r"sum of foot $F_z$")
-    if "mg" in d:
-        ax_f.plot(tm, d["mg"][mask], "--", label=r"$m g$")
-    ax_f.set_ylabel("Force (N)")
-    ax_f.set_title(r"Sum of $F_z$")
-    ax_f.set_xlabel("Time (s)")
-    ax_f.grid(True, alpha=0.3)
-    ax_f.legend(loc="upper right")
+    def draw(self, keep_xlim=True):
+        xlim = self.ax.get_xlim()
+        for twin in self.twins:
+            twin.remove()
+        self.twins = []
+        self.ax.clear()
 
-    fig.tight_layout()
+        on = [n for n, s in zip(self.signals, self.key_boxes.get_status()) if s]
+        legs = [i for i, s in enumerate(self.leg_boxes.get_status()) if s]
+        units = [u for u in UNITS if any(self.signals[n][0] == u for n in on)]
+
+        # Make room on the right for one y-axis per extra unit.
+        right = 0.95 - 0.06 * max(len(units) - 1, 0)
+        self.ax.set_position([0.17, 0.09, right - 0.17, 0.86])
+
+        handles = []
+        color = 0
+        axis = self.ax
+        for k, unit in enumerate(units):
+            if k > 0:
+                axis = self.ax.twinx()
+                axis.spines["right"].set_position(("axes", 1 + 0.085 * (k - 1)))
+                self.twins.append(axis)
+            axis.set_ylabel(UNITS[unit])
+
+            for name in on:
+                sig_unit, data, style = self.signals[name]
+                if sig_unit != unit:
+                    continue
+                if unit == "stance":
+                    # One lane per leg, filled while the foot is in stance.
+                    for i in legs:
+                        handles.append(axis.fill_between(
+                            self.tm, i, i + 0.8 * data[:, i], step="post",
+                            alpha=0.25, color=f"C{color % 10}",
+                            label=f"stance {LEG_NAMES[i]}"))
+                        color += 1
+                    axis.set_yticks([i + 0.4 for i in range(4)], labels=LEG_NAMES)
+                    axis.set_ylim(-0.1, 4)
+                    continue
+                columns = ([(f"{name} {LEG_NAMES[i]}", data[:, i]) for i in legs]
+                           if data.ndim == 2 else [(name, data)])
+                for label, y in columns:
+                    handles += axis.plot(
+                        self.tm, y, style, color=f"C{color % 10}", label=label,
+                        drawstyle="steps-post" if unit == "bool" else "default")
+                    color += 1
+
+        self.ax.set_xlabel("Time (s)")
+        self.ax.grid(True, alpha=0.3)
+        if keep_xlim:
+            self.ax.set_xlim(xlim)  # keep the current zoom when toggling
+        if handles:
+            axis.legend(handles=handles, loc="upper right", ncol=4, fontsize=8)
+        self.fig.canvas.draw_idle()
 
 
 def plot(args):
@@ -126,35 +140,13 @@ def plot(args):
         print(f"no samples in [{t0}, {t1}] s (log spans {t[0]:.2f}..{t[-1]:.2f} s)")
         return
 
-    tm = t[mask]
-
-    # Existing per-leg force and foot-position plots.
-    if "forces" in d:
-        _plot_per_axis(tm, d["forces"][mask], ("Fx", "Fy", "Fz"),
-                       "{} (N)", "{} - ground force, all legs")
-    if "foot_hip" in d:
-        _plot_per_axis(tm, d["foot_hip"][mask] * 1e3, ("x", "y", "z"),
-                       "{} (mm)", "foot {} relative to hip, all legs")
-
-    # Diagnostic keys are optional to keep older .npz logs usable.
-    diagnostic_keys = ("pos_z", "z_ref", "vz", "roll", "pitch", "success", "fz_sum", "mg")
-    if all(key in d for key in diagnostic_keys):
-        _plot_diagnostics(d, mask, tm)
-    else:
-        missing = [key for key in diagnostic_keys if key not in d]
-        print("log lacks diagnostic fields; re-run with the updated logger. Missing: " + ", ".join(missing))
-
-    if all(key in d for key in ("pos_z", "fz_sum", "stance")):
-        _plot_stance_summary(d, mask, tm)
-    else:
-        print("log lacks 'stance' (or pos_z/fz_sum); re-run the sim with the updated logger.")
-
+    app = TogglePlot(t[mask], build_signals(d, mask))  # keep a reference for the buttons
     plt.show()
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--log", type=str, default="python/sim/log/main.npz", help="path to log .npz file")
-    ap.add_argument("--t0", type=float, default=2, help="window start (s); default: 2")
-    ap.add_argument("--t1", type=float, default=None, help="window end (s); default: log end")
+    ap.add_argument("--t0", type=float, default=3, help="window start (s); default: 3")
+    ap.add_argument("--t1", type=float, default=10, help="window end (s); default: 10")
     plot(ap.parse_args())

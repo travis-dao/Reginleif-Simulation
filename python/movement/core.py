@@ -236,6 +236,8 @@ class Core:
         cmd.stance = self.scheduler.stance.copy()
         cmd.z_des_m = self.body_cmd.z_ref
         cmd.roll_des, cmd.pitch_des = self.body_cmd.roll_ref, self.body_cmd.pitch_ref
+        cmd.yaw_des = self._tick.motion.yaw
+        cmd.yaw_rate_des = self._tick.motion.yaw_rate
         cmd.swing_p_w, cmd.swing_v_w = swing_p_w, swing_v_w
 
         wr = self._state.walk_ref(self)
@@ -307,7 +309,7 @@ class Core:
             heading_rot2=tick.motion.rot2,
             period_latched=self.gait.period(tick.motion.gait_speed, latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
-            yaw_rate=tick.motion.yaw_rate
+            yaw_rate=tick.motion.yaw_rate,
         )
 
     def lean_xy(self, tick: Tick) -> np.ndarray:
@@ -315,9 +317,9 @@ class Core:
 
     def _update_lean(self, dt: float) -> None:
         leaning = (self.mode in [Mode.WALK] and not self.scheduler.is_stopping) # can't add in START cuz mpc sees it
-        target = self.lean_m if leaning else 0.0
-        step = self.lean_rate_mps * dt
-        self._lean += float(np.clip(target - self._lean, -step, step))
+        lean_step = self.lean_rate_mps * dt
+        lean_target = self.lean_m if leaning else 0.0
+        self._lean += float(np.clip(lean_target - self._lean, -lean_step, lean_step))
 
     def com_mpc_at(self, tick: Tick, t_ahead: float):
         pos, vel = self.com_at(tick, t_ahead)

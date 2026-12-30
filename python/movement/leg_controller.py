@@ -19,6 +19,8 @@ class LegCommand:
     z_des_m: float = 0.0                                  # commanded body height (slewed by Core)
     roll_des: float = 0.0                                  # commanded body attitude, rad (slewed by Core)
     pitch_des: float = 0.0
+    yaw_des: float = 0.0          # commanded heading [rad]
+    yaw_rate_des: float = 0.0     # commanded yaw rate [rad/s]
     stance: np.ndarray = field(default_factory=lambda: np.ones(4, dtype=bool))   # effective contact (ContactScheduler)
     f_world: np.ndarray = field(default_factory=_z4)       # MPC ground force ON each foot, held between solves
     force_ramp: float = 0.0                                # 0 = static weight share, 1 = full MPC force
@@ -85,6 +87,7 @@ class LegController:
         self.kp_walk = 600.0                 # N/m   walking stance xy: foot anchored in the world, tracked vs the reference pose
         self.kp_walk_z = 800.0               # N/m   walking stance z: legs hold the reference height / attitude
         self.kd_walk_z = 100.0
+        self.k_yaw = 0.5                     # 0 = no yaw spring, 1 = full yaw correction
 
         self.walk_err_max_m = 0.03           # per-axis clamp on the walking-stance position error
         self.kd_joint = 0.60                 # walk/stand value; tune until body no longer oscillating
@@ -187,9 +190,11 @@ class LegController:
         else:
             # walk: pose impedance about the reference body pose; foot sweeps back at the reference velocity
             ref_xy, vref_xy, anchors = c.walk_ref
-            R_ref = rot_from_rpy(np.array([c.roll_des, c.pitch_des, s.yaw]))
+            yaw_err = np.arctan2(np.sin(c.yaw_des - s.yaw), np.cos(c.yaw_des - s.yaw))   # wrapped to +-pi
+            R_ref = rot_from_rpy(np.array([c.roll_des, c.pitch_des, s.yaw + self.k_yaw * yaw_err]))
             p_des = R_ref.T @ (anchors[i] - np.array([*ref_xy, c.z_des_m]))
-            w_b = R_bw.T @ s.angular_vel
+            w = s.angular_vel
+            w_b = R_bw.T @ np.array([w[0], w[1], c.yaw_rate_des])   # world frame: desired yaw rate replaces measured
             v_des = R_bw.T @ np.array([-vref_xy[0], -vref_xy[1], 0.0]) - np.cross(w_b, p_des)
             self.v_des_dbg = v_des
             lim = self.walk_err_max_m
