@@ -8,6 +8,9 @@ if TYPE_CHECKING:
 
 from ..trajectory.hop import HopPhase   # only needed if you want to inspect phases here
 from ..util.const import EPSILON
+from ..config import WALK_DUTY, WALK_SWING_S
+
+RECENTER_DEADBAND_RAD = np.deg2rad(1.0)   # smaller look angles are ignored
 
 
 class Mode(IntEnum):
@@ -15,6 +18,7 @@ class Mode(IntEnum):
     START = 1       # fixed delay to hint MPC
     WALK = 2
     JUMP = 3
+    RECENTER = 4    # step the feet around to the body heading
 
 
 class ModeState:
@@ -39,6 +43,7 @@ class StandMode(ModeState):
 
     def enter(self, core, tick):
         core.motion_cmd.set_anchor(tick.motion.yaw)
+        core.feet_yaw = tick.motion.yaw        # feet now line up with this heading
 
     def update(self, core, tick):
         sch = core.scheduler
@@ -47,6 +52,12 @@ class StandMode(ModeState):
             return None
         if core.hop_pending:
             return Mode.JUMP
+        if core.recenter_pending:
+            if abs(tick.motion.yaw_rate) > EPSILON:     # still turning: stay in STAND until the heading stops moving
+                return None
+            core.recenter_pending = False
+            if abs(core.look_angle) > RECENTER_DEADBAND_RAD:
+                return Mode.RECENTER
         return Mode.START if np.linalg.norm(tick.motion.vel_heading) > EPSILON else None
 
 
@@ -117,5 +128,22 @@ class JumpMode(ModeState):
     def apply(self, core, cmd):
         core.hop.apply(cmd, core.lc, core.state)
 
+class RecenterMode(ModeState):
+    mode = Mode.RECENTER
+
+    def enter(self, core, tick):
+        name = "recenter_l" if core.look_angle > 0 else "recenter_r"    # +yaw = left
+        core.feet.clear_planned()
+        core.scheduler.set_period(WALK_SWING_S / (1.0 - WALK_DUTY))     # walk period (1.2 s)
+        core.scheduler.set_gait(name, delay_s=core.start_delay_s)       # delay lets the MPC see the first liftoff
+
+    def update(self, core, tick):
+        sch = core.scheduler
+        return Mode.STAND if (sch.is_standing and sch.stance.all()) else None
+
+    def predict_com(self, core, tick, t_ahead):
+        return core.com.ref_xy.copy()      # body stays on the hold point, so feet land around it
+
+
 def make_modes():
-    return {m.mode: m for m in (StandMode(), StartMode(), WalkMode(), JumpMode())}
+    return {m.mode: m for m in (StandMode(), StartMode(), WalkMode(), JumpMode(), RecenterMode())}

@@ -40,7 +40,7 @@ class GaitPolicy:
         """Moving-gait period for the given gait_speed [m/s].
         latched=True: the period actually in effect (the scheduler only adopts a new one at phase
         wrap), which is what the MPC preview and announced swings must assume"""
-        if latched and self.scheduler.gait.name in (self.walk_gait, self.run_gait):
+        if latched and self.scheduler.is_walking:      # any stepping gait, incl. recenter
             return self.scheduler.period_s
         if speed < EPSILON:
             return float(self.period_range[1])

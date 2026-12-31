@@ -115,6 +115,8 @@ class Core:
         self.hop_push_g = None
         self.hop_push_xy = None
 
+        self.feet_yaw = 0.0           # heading the planted feet are lined up with [rad]
+        self.recenter_pending = False
 
         self._res, self._res_age = None, 0.0
         self.lc.mu = cfg.mpc.cfg.mu
@@ -153,6 +155,18 @@ class Core:
     def request_hop(self, push_g=None, push_xy=None):
         self.hop_pending, self.hop_push_g, self.hop_push_xy = True, push_g, push_xy
 
+    def request_recenter(self) -> None:
+        """Step the feet round to the current body heading (only acted on in STAND)"""
+        self.recenter_pending = True
+
+    @property
+    def look_angle(self) -> float:
+        """Commanded body heading relative to the feet [rad], + = left"""
+        if self._tick is None:
+            return 0.0
+        d = self._tick.motion.yaw - self.feet_yaw
+        return float(np.arctan2(np.sin(d), np.cos(d)))
+
     @property
     def holding(self) -> bool:
         """The scheduler is parked this tick (some leg awaits contact)"""
@@ -176,6 +190,8 @@ class Core:
         self.motion_cmd.engage(self.state.yaw)
         self.body_cmd.reset_trim()
         self.com.engage(self.state.pos[:2])
+        self.feet_yaw = self.state.yaw
+        self.recenter_pending = False
         self.t_engaged = 0.0
         self.mpc_runner.reset()
         self._res, self._res_age = None, 0.0
@@ -310,6 +326,7 @@ class Core:
             period_latched=self.gait.period(tick.motion.gait_speed, latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
             yaw_rate=tick.motion.yaw_rate,
+            raibert=self.mode != Mode.RECENTER,    # recenter lands exactly on neutral
         )
 
     def lean_xy(self, tick: Tick) -> np.ndarray:

@@ -30,7 +30,11 @@ YAW_RATE = np.deg2rad(40.0)   # rad/s at full stick
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 10.0
 
-START_DELAY_S = 0.5
+START_DELAY_S = 0.25
+
+# recenter test
+LOOK_ANGLE = np.deg2rad(-10.0)    # + = left, - = right
+LOOK_RATE = np.deg2rad(20.0)
 VEL_LIMIT = 0.5
 
 
@@ -65,39 +69,11 @@ def build():
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
-                           walk_accel_mps2=0.5, vel_limit_mps=VEL_LIMIT, 
-                           contact_detector=contact_detector,  walk_gait="walk", run_gait="run",
+                           walk_accel_mps2=0.5, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector,
                            residual=True, k_pos=8.0, dv_max=0.2))
     core.reset(data.subtree_com[body_id].copy(), np.zeros(3), imu.read())
 
     return model, data, body_id, core, lc, imu
-
-def report_estimator(log):
-    if not log:
-        return
-    active, p_true, p_est, v_true, v_est = map(np.array, zip(*log))
-    if not active.any():
-        print("estimator: MPC never engaged, nothing to report")
-        return
-
-    # skip the settling period
-    p_true, p_est, v_true, v_est = (a[active] for a in (p_true, p_est, v_true, v_est))
-
-    for name, err, unit in (("pos", (p_est - p_true) * 1000, "mm"),
-                            ("vel", (v_est - v_true) * 1000, "mm/s")):
-        print(f"\nestimator {name} error [{unit}]  (est - true)")
-        print(f"  {'':8}{'x':>9}{'y':>9}{'z':>9}")
-        for label, row in (("bias", err.mean(axis=0)),
-                           ("rmse", np.sqrt((err**2).mean(axis=0))),
-                           ("max abs", np.abs(err).max(axis=0)),
-                           ("final", err[-1])):
-            print(f"  {label:8}" + "".join(f"{v:9.1f}" for v in row))
-        print(f"  3D rmse: {np.sqrt((err**2).sum(axis=1).mean()):.1f} {unit}")
-
-    dist = np.linalg.norm(np.diff(p_true[:, :2], axis=0), axis=1).sum()
-    drift = np.linalg.norm(p_est[-1, :2] - p_true[-1, :2])
-    if dist > 0.1:
-        print(f"\nxy drift: {drift*1000:.0f} mm over {dist:.2f} m ({100*drift/dist:.1f}%)")
 
 def sim():
     model, data, body_id, core, lc, imu = build()
@@ -117,9 +93,9 @@ def sim():
     cmd_v = -1.0
     t_walk = None          # time the walk command was issued
     walk_stopped = False
-    was_two = False
+    test_step = 0          # 0 = turning, 1 = settling, 2 = recentering
+    t_step = 0.0
     stats = []
-    estimator_log = []
     replay_log = []
     late_t = np.zeros(4)
 
@@ -137,13 +113,6 @@ def sim():
                 s = core.estimate(dt, imu_data)
 
                 mujoco.mj_subtreeVel(model, data)      # fills data.subtree_linvel
-                estimator_log.append((
-                    mpc_active,
-                    data.subtree_com[body_id].copy(),     # true pos
-                    np.array(core.state.pos),             # est pos (np.array copies)
-                    data.subtree_linvel[body_id].copy(),  # true vel
-                    np.array(core.state.linear_vel),      # est vel
-                ))
                 replay_log.append((dt, copy.deepcopy(imu_data), core.estimator._foot_rel_body().copy(),
                                 np.array(core.estimator.cfg.stance_fn(), dtype=bool),
                                 data.subtree_com[body_id].copy(), data.subtree_linvel[body_id].copy(),
@@ -183,26 +152,35 @@ def sim():
                 if mpc_active:
                     # walk test: starts once the MPC is fully ramped in (Core also waits for this)
                     if lc.cmd.force_ramp >= 1.0:
-                        # print(f"{core.touchdown.force_n}")
-                        # print(f"{core.scheduler.late}") # results -> front legs are late
-                        # print(f"{core.swing_err}")
-                        # print(np.round(core.touchdown.force_n, 1), core.touchdown.contact)
                         if t_ready is None:
                             t_ready = data.time
 
-                        # WALK TESTING
-                        if t_walk is None and data.time - t_ready > WALK_DELAY_S:
-                            t_walk = data.time
-                        if t_walk is not None and not walk_stopped:
-                            cmd_v = min(RUN_SPEED_M, WALK_SPEED_M + 0.033 * (data.time - t_walk))   # about 3.3 s ramp
-                            # cmd_v = WALK_SPEED_M
-                            core.set_velocity((cmd_v, 0.0))
-                            if data.time - t_walk > WALK_TIME_S:
-                                core.set_velocity((0.0, 0.0))
-                                walk_stopped = True
-                        if walk_stopped:
+                        # RECENTER TESTING: look, pause, recenter
+                        if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
+                            if abs(core.look_angle) < abs(LOOK_ANGLE):
+                                core.set_velocity((0.0, 0.0), yaw_rate=np.sign(LOOK_ANGLE) * LOOK_RATE)
+                            else:
+                                core.set_velocity((0.0, 0.0), yaw_rate=0.0)
+                                test_step, t_step = 1, data.time
+                        elif test_step == 1 and data.time - t_step > 1.0:
+                            core.request_recenter()
+                            test_step, t_step = 2, data.time
+                        elif test_step == 2 and data.time - t_step > 3.0:
                             break
-                        
+
+                        # WALK TESTING
+                        # if t_walk is None and data.time - t_ready > WALK_DELAY_S:
+                        #     t_walk = data.time
+                        # if t_walk is not None and not walk_stopped:
+                        #     cmd_v = min(RUN_SPEED_M, WALK_SPEED_M + 0.033 * (data.time - t_walk))   # about 3.3 s ramp
+                        #     # cmd_v = WALK_SPEED_M
+                        #     core.set_velocity((cmd_v, 0.0))
+                        #     if data.time - t_walk > WALK_TIME_S:
+                        #         core.set_velocity((0.0, 0.0))
+                        #         walk_stopped = True
+                        # if walk_stopped:
+                        #     break
+
                         # JUMP TESTING
                         # if input.jump and data.time - t_ready > 1.0 and core.hop.phase == HopPhase.DONE:
                         #     print(f"requesting hop")
@@ -219,6 +197,7 @@ def sim():
                     core.sense(data)                         # measured foot contact -> touchdown gate
                     core.update(dt)
 
+                    # PRINT LATE LANDINGS
                     late = core.scheduler.late
                     for i in np.flatnonzero((late_t > 0) & ~late):
                         print(f"leg {i} late {late_t[i]*1000:.0f} ms")
@@ -246,7 +225,6 @@ def sim():
                 if sleep > 0:
                     time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
     finally:
-        report_estimator(estimator_log)
         with open(PYTHON_DIR / "sim" / "log" / "est_replay.pkl", "wb") as f:
             pickle.dump(replay_log, f)
         if stats:

@@ -57,6 +57,7 @@ class GaitParams:
     trust_s: float = 0.05              # estimator: foot trust ramp after touchdown [s]
     min_swing_frac: float = 0.8        # contact before this fraction of the swing is ignored (liftoff scuffing); match XY_DONE
     max_late_s: float = 0.0            # how long the phase may keep running while a leg is late before the scheduler parks (0 = park at once)
+    once: bool = False                 # one cycle only: every leg swings once, then the gait stops
 
 
 def sequential_offsets(duty: float) -> Tuple[float, float, float, float]:
@@ -91,6 +92,10 @@ GAITS: Dict[str, GaitParams] = {
     "run": GaitParams("run", RUN_DUTY, sequential_offsets(RUN_DUTY), trust_s=0.03, max_late_s=0.08),
 }
 
+# recenter: walk timing, one cycle. left = FL, BR, FR, BL (same as walk); right = mirror image (FR, BL, FL, BR)
+GAITS["recenter_l"] = replace(GAITS["walk"], name="recenter_l", once=True)
+GAITS["recenter_r"] = replace(GAITS["walk"], name="recenter_r", offsets=(0.25, 0.75, 0.0, 0.5), once=True)
+
 
 class ContactScheduler:
     def __init__(self, gait: str = "stand", gaits: Optional[Dict[str, GaitParams]] = None):
@@ -112,6 +117,7 @@ class ContactScheduler:
         self._t_late = np.zeros(4)                    # how long each has been late [s]
         self.duty_cmd = 0.75
         self._next_gait: Optional[str] = None         # in-motion switch, applied at phase wrap
+        self._lifted = np.zeros(4, dtype=bool)        # legs that have lifted since the gait started
 
     # ------------------------------------------------------------------ commands
     def set_gait(self, name: str, delay_s: float = 0.0) -> None:
@@ -217,6 +223,10 @@ class ContactScheduler:
         self.t_in_state = np.where(changed, 0.0, self.t_in_state + dt)
         self.stance = new
 
+        self._lifted |= self.liftoff
+        if self.gait.once and self._lifted.all():     # last leg is in the air: let it land, lift nothing else
+            self._stopping = True
+
         if self._stopping and self.stance.all():      # stop finished: all four feet down
             queued = self._pending
             self._stopping, self._pending = False, None
@@ -267,6 +277,8 @@ class ContactScheduler:
                 else:
                     g, ph = next_gait, (tau_eff - t_wrap) / next_period
                 nominal = ((ph + np.asarray(g.offsets)) % 1.0) < g.duty
+                if gait.once and tau_eff >= t_wrap - 1e-9:# one-shot gait: nothing lifts after the first cycle
+                    nominal = np.ones(4, dtype=bool)
                 stance = nominal | skip
                 skip = skip & ~nominal
             if self.late.any():
@@ -327,6 +339,7 @@ class ContactScheduler:
         self._stopping, self._pending = False, None   # clear any stop state
         self._next_gait = None
         self._t_late[:] = 0.0
+        self._lifted[:] = False
 
         self.gait = self._blended(g)
 
