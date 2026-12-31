@@ -96,6 +96,10 @@ GAITS: Dict[str, GaitParams] = {
 GAITS["recenter_l"] = replace(GAITS["walk"], name="recenter_l", once=True)
 GAITS["recenter_r"] = replace(GAITS["walk"], name="recenter_r", offsets=(0.25, 0.75, 0.0, 0.5), once=True)
 
+# turn in place: walk timing, repeats until stopped. left = FL, BL, BR, FR; right = FR, BR, BL, FL
+GAITS["turn_l"] = replace(GAITS["walk"], name="turn_l", duty=TURN_DUTY, offsets=(0.75, 0.0, 0.25, 0.5))
+GAITS["turn_r"] = replace(GAITS["walk"], name="turn_r", duty=TURN_DUTY, offsets=(0.0, 0.75, 0.5, 0.25))
+
 
 class ContactScheduler:
     def __init__(self, gait: str = "stand", gaits: Optional[Dict[str, GaitParams]] = None):

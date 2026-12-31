@@ -28,6 +28,7 @@ class MotionCommand:
         self.max_yaw_lag, self.leg_radius = max_yaw_lag, leg_radius_m
         self.yaw_anchor = 0.0
         self.stand_yaw_limit = stand_yaw_limit
+        self.turn_request = 0              # +1 / -1: standing and pushing past the limit (left / right)
 
     def set_velocity(self, v, yaw_rate: float = 0.0) -> None:
         v = np.asarray(v, float).reshape(2).copy()
@@ -38,18 +39,26 @@ class MotionCommand:
         self._wz_cmd = float(np.clip(yaw_rate, -self.yaw_rate_limit, self.yaw_rate_limit))
 
 
+    @property
+    def turn_dir(self) -> int:
+        """Direction of the commanded yaw rate: +1 left, -1 right, 0 none"""
+        return 0 if abs(self._wz_cmd) <= EPSILON else (1 if self._wz_cmd > 0 else -1)
+
     def engage(self, measured_yaw: float) -> None:
         self.yaw = self.yaw_anchor = measured_yaw
 
     def set_anchor(self, yaw: float) -> None:
         self.yaw_anchor = yaw
 
-    def begin_tick(self, measured_yaw, dt, inhibit, turn_ok, stand_turn_ok=False):
+    def begin_tick(self, measured_yaw, dt, inhibit, turn_ok, stand_turn_ok=False, rate_limit=None):
         yaw = measured_yaw + wrap(self.yaw - measured_yaw)
         self.inhibit = inhibit
 
         can_turn = (turn_ok or stand_turn_ok) and not inhibit
         target = self._wz_cmd if can_turn else 0.0
+        if rate_limit is not None:
+            target = float(np.clip(target, -rate_limit, rate_limit))
+        self.turn_request = 0
         step = self.yaw_accel * dt
         self.wz += float(np.clip(target - self.wz, -step, step))
         yaw += self.wz * dt
@@ -60,6 +69,9 @@ class MotionCommand:
             if (yaw >= hi and self.wz > 0) or (yaw <= lo and self.wz < 0):
                 self.wz = 0.0                               # don't keep winding the rate into the limit
             yaw = float(np.clip(yaw, lo, hi))
+            d = self.turn_dir
+            if (d > 0 and yaw >= hi - 1e-9) or (d < 0 and yaw <= lo + 1e-9):
+                self.turn_request = d
 
         err = yaw - measured_yaw                               # lag governor
         if abs(err) > self.max_yaw_lag:

@@ -24,17 +24,14 @@ LOG_PATH = PYTHON_DIR / "sim" / "log" / "main.npz"
 
 START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + 1      # includes ankle height
 
-# walk test: after the MPC is fully ramped in, wait WALK_DELAY_S, walk at WALK_VEL (heading frame,
-# x forward, y left) for WALK_TIME_S, then command zero (the gait stops and Core returns to STAND)
-YAW_RATE = np.deg2rad(40.0)   # rad/s at full stick
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 10.0
 
-START_DELAY_S = 0.25
+START_DELAY_S = 0.125
 
-# recenter test
-LOOK_ANGLE = np.deg2rad(-10.0)    # + = left, - = right
-LOOK_RATE = np.deg2rad(20.0)
+# turn test: hold the yaw stick, then release
+TURN_STICK = TURN_RATE_RADPS   # rad/s, + = left, - = right
+TURN_TIME_S = 4.0
 VEL_LIMIT = 0.5
 
 
@@ -63,13 +60,13 @@ def build():
     R_b = data.xmat[body_id].reshape(3, 3)
     c_body = R_b.T @ (data.subtree_com[body_id] - data.xpos[body_id])
     lc = LegController(model, data, mass_kg=mass, com_offset_m=c_body, com_model=CoMModel(model, body_id))
-    lc.nom_offset_xy[:, 0] = -5.0 * MM_TO_M
     imu = Imu(model, data, "base_link", gyro_sensor="imu_ang_vel", accel_sensor="imu_lin_acc")
     contact_detector = FootContactDetector(model)
 
     # z_des / z_neutral are latched from the measured standing height once the robot has settled.
     core = Core(CoreConfig(mpc, lc, solve_period_s=0.02, ramp_s=0.25, start_delay_s=START_DELAY_S, 
-                           walk_accel_mps2=0.5, vel_limit_mps=VEL_LIMIT, contact_detector=contact_detector,
+                           walk_accel_mps2=0.5, vel_limit_mps=VEL_LIMIT, 
+                           contact_detector=contact_detector,  walk_gait="walk", run_gait="run",
                            residual=True, k_pos=8.0, dv_max=0.2))
     core.reset(data.subtree_com[body_id].copy(), np.zeros(3), imu.read())
 
@@ -93,7 +90,7 @@ def sim():
     cmd_v = -1.0
     t_walk = None          # time the walk command was issued
     walk_stopped = False
-    test_step = 0          # 0 = turning, 1 = settling, 2 = recentering
+    test_step = 0          # 0 = waiting, 1 = stick held, 2 = released
     t_step = 0.0
     stats = []
     replay_log = []
@@ -128,6 +125,7 @@ def sim():
                     max_tau=np.round(np.abs(lc.last_tau_raw).max(), 3),
                     accel_z=imu.accel_m_s2[2], # should be ~9.81
                     cmd_v=cmd_v,
+                    cmd_wd=core.motion_cmd._wz_cmd,
                     stance_v_des=lc.v_des_dbg,
                     walk_gait=core.scheduler.gait.name,
                     duty=core.gait.duty_dbg,
@@ -155,17 +153,15 @@ def sim():
                         if t_ready is None:
                             t_ready = data.time
 
-                        # RECENTER TESTING: look, pause, recenter
+                        # TURN IN PLACE TESTING
                         if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
-                            if abs(core.look_angle) < abs(LOOK_ANGLE):
-                                core.set_velocity((0.0, 0.0), yaw_rate=np.sign(LOOK_ANGLE) * LOOK_RATE)
-                            else:
+                            test_step, t_step = 1, data.time
+                        elif test_step == 1:
+                            core.set_velocity((0.0, 0.0), yaw_rate=TURN_STICK)
+                            if data.time - t_step > TURN_TIME_S:
                                 core.set_velocity((0.0, 0.0), yaw_rate=0.0)
-                                test_step, t_step = 1, data.time
-                        elif test_step == 1 and data.time - t_step > 1.0:
-                            core.request_recenter()
-                            test_step, t_step = 2, data.time
-                        elif test_step == 2 and data.time - t_step > 3.0:
+                                test_step, t_step = 2, data.time
+                        elif test_step == 2 and data.time - t_step > 4.0:
                             break
 
                         # WALK TESTING
@@ -187,9 +183,6 @@ def sim():
                         #     dir = np.array([input.y, -input.x]) / np.sqrt(2) # back right
                         #     core.request_hop(1.3, push_xy=150.0 * dir)
                         #     t_hop = data.time
-
-                        # TURN TESTING
-                        # core.set_velocity((0.0, 0.0), yaw_rate=-input.x * YAW_RATE)
 
                     # if core.hop.phase == 1:
                     #     print(f"max torque={lc.last_tau_raw.max()}")

@@ -73,9 +73,6 @@ class SwingCoordinator:
         R_mid = np.array([[c, -s], [s, c]])
         hip_xy = ctx.com_pred(t_mid) + R_mid @ self.lc.nominal_foot_body_m(i)[:2]
 
-        # positive if actual vel > command vel
-        # print(f"{self.swing.target[i, :2] - hip_xy} | vel err = {self._v_filt - tick.motion.vel_heading}")
-
         # with filtered vel (passing vel_cmd as the velocity zeroes the Raibert error)
         v_xy = self._v_filt if ctx.raibert else self.swing.vel_cmd
         self.swing.begin(i, tick.foot_w[i], hip_xy, v_xy, z_g - self.touchdown.cfg.overshoot_m, T_swing, T_stance=0.0)

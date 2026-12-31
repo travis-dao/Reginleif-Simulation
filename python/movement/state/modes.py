@@ -8,7 +8,7 @@ if TYPE_CHECKING:
 
 from ..trajectory.hop import HopPhase   # only needed if you want to inspect phases here
 from ..util.const import EPSILON
-from ..config import WALK_DUTY, WALK_SWING_S
+from ..config import WALK_DUTY, WALK_SWING_S, TURN_DUTY, TURN_SWING_S
 
 RECENTER_DEADBAND_RAD = np.deg2rad(1.0)   # smaller look angles are ignored
 
@@ -19,6 +19,7 @@ class Mode(IntEnum):
     WALK = 2
     JUMP = 3
     RECENTER = 4    # step the feet around to the body heading
+    TURN = 5        # rotate body and legs in place
 
 
 class ModeState:
@@ -58,6 +59,8 @@ class StandMode(ModeState):
             core.recenter_pending = False
             if abs(core.look_angle) > RECENTER_DEADBAND_RAD:
                 return Mode.RECENTER
+        if core.motion_cmd.turn_request and np.linalg.norm(tick.motion.vel_heading) <= EPSILON:
+            return Mode.TURN
         return Mode.START if np.linalg.norm(tick.motion.vel_heading) > EPSILON else None
 
 
@@ -145,5 +148,56 @@ class RecenterMode(ModeState):
         return core.com.ref_xy.copy()      # body stays on the hold point, so feet land around it
 
 
+class TurnMode(ModeState):
+    mode = Mode.TURN
+    PLACE_TOL_M = 0.040      # max foot error before a recenter cycle is needed; tune
+
+    def enter(self, core, tick):
+        core.feet.set_anchor(tick.foot_w)
+        core.feet.clear_planned()
+        self._start(core, core.motion_cmd.turn_request)
+
+    def _start(self, core, direction):
+        self.dir = direction
+        core.scheduler.set_period(TURN_SWING_S / (1.0 - TURN_DUTY))
+        core.scheduler.set_gait("turn_l" if direction > 0 else "turn_r", delay_s=core.start_delay_s)
+
+    def _placed(self, core, tick):
+        """True if every planted foot is near neutral for the current heading."""
+        c, s = np.cos(tick.motion.yaw), np.sin(tick.motion.yaw)
+        R = np.array([[c, -s], [s, c]])
+        nom = np.array([core.lc.nominal_foot_body_m(i)[:2] for i in range(4)])
+        want = core.com.ref_xy + nom @ R.T
+        err = np.linalg.norm(core.feet.anchor_w[:, :2] - want, axis=1)
+        print(f"turn stop foot err [mm]: {np.round(err * 1000)}")    # remove after tuning
+        return err.max() < self.PLACE_TOL_M
+
+    def update(self, core, tick):
+        # drag the hold point along with the body (never more than max_lag away), so feet land around the body
+        core.com.step_walk(tick.dt, np.zeros(2), core.holding, tick.s0.pos[:2])
+        sch = core.scheduler
+        d = core.motion_cmd.turn_dir
+        turning = d != 0 or abs(tick.motion.yaw_rate) > EPSILON
+
+        if sch.is_standing and sch.stance.all():
+            if turning:                             # reversed or pushed again
+                self._start(core, d or self.dir)
+                return None
+            return Mode.STAND if self._placed(core, tick) else Mode.RECENTER
+
+        reversing = d != 0 and d != self.dir
+        if reversing or not turning:
+            if not sch.is_stopping:
+                sch.set_gait("stand")               # airborne legs land, nothing else lifts
+        elif sch.is_stopping:
+            sch.set_gait(sch.gait.name)             # pushed again while stopping: carry on
+        return None
+
+    def predict_com(self, core, tick, t_ahead):
+        return core.com.ref_xy.copy()
+
+    def walk_ref(self, core):                       # same stance law as walking, with zero velocity
+        return (core.com.ref_xy.copy(), np.zeros(2), core.feet.anchor_w.copy())
+
 def make_modes():
-    return {m.mode: m for m in (StandMode(), StartMode(), WalkMode(), JumpMode(), RecenterMode())}
+    return {m.mode: m for m in (StandMode(), StartMode(), WalkMode(), JumpMode(), RecenterMode(), TurnMode())}
