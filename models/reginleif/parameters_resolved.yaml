@@ -90,11 +90,11 @@ structure_overlap_allowed:
 thigh_rho: 345.03575
 torso_chamfer: 0.35
 torso_color: 256.0 256.0 256.0 1.0
-torso_lx: 0.404
+torso_lx: 0.204
 torso_ly: 0.103
 torso_lz: 0.032
 torso_mesh_cover: 1.0
 torso_mesh_standoff: 0.005
-torso_rho: 628.9491426663747
+torso_rho: 628.9491426663732
 upper_leg_link_length: 0.121
 upper_leg_link_render_r: 0.015313360703696108

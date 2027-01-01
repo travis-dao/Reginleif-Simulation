@@ -28,6 +28,8 @@ from .command.motion_command import MotionCommand, MotionSnap
 from .util.frame import foot_pos_world
 from .sensors.contact import FootContactDetector
 
+from .config import *
+
 
 @dataclass(frozen=True)
 class Tick:
@@ -46,12 +48,14 @@ class CoreConfig:
     start_delay_s: float = 0.3                  # STAND -> WALK ramp duration
     walk_accel_mps2: float = 1.0           # CoM reference acceleration limit while walking
     vel_limit_mps: float = 0.3           # clamp on the commanded speed
+    walk_foot_offset_x_m: float = -0.005    # nominal foot shift while walking (- = back)
     walk_gait: str = "walk"
     run_gait: str = "run"                  # used above WALK_SPEED_M
     period_range_s: Tuple[float, float] = (0.3, 5.0)   # gait period limits (fast, slow)
     ref_max_lag_m: float = 0.015          # WALK: the CoM reference may lead the measured CoM by at most this
     contact_detector: Optional[FootContactDetector] = None   # if given, call core.sense(data) every tick
     residual: bool = False
+    turn_rate_radps: float = TURN_RATE_RADPS  # max yaw rate while turning in place
     k_pos: float = 2.0      # 1/s
     dv_max: float = 0.10    # m/s
 
@@ -69,7 +73,7 @@ class Core:
         # commands
         self.cmd = self.lc.cmd                 # LegCommand: written here, read by the LegController (shared object)
         self.body_cmd = BodyCommand()
-        self.motion_cmd = MotionCommand(cfg.vel_limit_mps, stand_yaw_limit=np.deg2rad(10))
+        self.motion_cmd = MotionCommand(cfg.vel_limit_mps, stand_yaw_limit=np.deg2rad(15))
         self.start_delay_s = float(cfg.start_delay_s)
 
         # gait + trajectory
@@ -115,6 +119,8 @@ class Core:
         self.hop_push_g = None
         self.hop_push_xy = None
 
+        self.feet_yaw = 0.0           # heading the planted feet are lined up with [rad]
+        self.recenter_pending = False
 
         self._res, self._res_age = None, 0.0
         self.lc.mu = cfg.mpc.cfg.mu
@@ -153,6 +159,18 @@ class Core:
     def request_hop(self, push_g=None, push_xy=None):
         self.hop_pending, self.hop_push_g, self.hop_push_xy = True, push_g, push_xy
 
+    def request_recenter(self) -> None:
+        """Step the feet round to the current body heading (only acted on in STAND)"""
+        self.recenter_pending = True
+
+    @property
+    def look_angle(self) -> float:
+        """Commanded body heading relative to the feet [rad], + = left"""
+        if self._tick is None:
+            return 0.0
+        d = self._tick.motion.yaw - self.feet_yaw
+        return float(np.arctan2(np.sin(d), np.cos(d)))
+
     @property
     def holding(self) -> bool:
         """The scheduler is parked this tick (some leg awaits contact)"""
@@ -176,6 +194,8 @@ class Core:
         self.motion_cmd.engage(self.state.yaw)
         self.body_cmd.reset_trim()
         self.com.engage(self.state.pos[:2])
+        self.feet_yaw = self.state.yaw
+        self.recenter_pending = False
         self.t_engaged = 0.0
         self.mpc_runner.reset()
         self._res, self._res_age = None, 0.0
@@ -195,8 +215,10 @@ class Core:
         s0 = self.state
         motion = self.motion_cmd.begin_tick(
             s0.yaw, dt_s, self.touchdown.fault,
-            turn_ok=(self.mode == Mode.WALK and not self.holding),
+            turn_ok=(not self.holding and (self.mode == Mode.WALK
+                     or (self.mode == Mode.TURN and self.scheduler.start_in_s <= 0.0))),   # turn with the first step
             stand_turn_ok=(self.mode == Mode.STAND and not self.holding and self.t_engaged >= self.ramp_s),
+            rate_limit=self.cfg.turn_rate_radps if self.mode == Mode.TURN else None,
         )
         return Tick(dt_s, s0, foot_pos_world(s0, self.lc.foot_pos_body_m()), motion)
 
@@ -286,6 +308,7 @@ class Core:
             self.mode = next
             self._state = self._modes[next]
             self._state.enter(self, tick)
+        self.lc.nom_offset_xy[:, 0] = self.cfg.walk_foot_offset_x_m if self.mode in (Mode.START, Mode.WALK) else 0.0
 
     def _update_foot_placement_cmd(self, tick: Tick) -> None:
         self.swing.vel_cmd = tick.motion.v_world if self._state.tracks_command else np.zeros(2)
@@ -310,6 +333,7 @@ class Core:
             period_latched=self.gait.period(tick.motion.gait_speed, latched=True),
             com_pred=lambda t: self._predict_com(tick, t),
             yaw_rate=tick.motion.yaw_rate,
+            raibert=self.mode not in (Mode.RECENTER, Mode.TURN),   # in place: land on neutral
         )
 
     def lean_xy(self, tick: Tick) -> np.ndarray:

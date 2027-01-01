@@ -251,9 +251,18 @@ class MPC:
 
     def build_cost(self, p: MPCProblem) -> None:
         err = self._error(p)
-        BtL = self.B_qp.T * self.L_diag  # B' diag(L)
+        # Q_diag is meant in the heading frame (x forward, y left) but the state is world frame:
+        # rotate each step's position / angular velocity / velocity errors by its reference yaw before weighting
+        B = self.B_qp.copy()
+        for k in range(self.N):
+            Rt = rot_z(float(p.x_ref[k][IDX_THETA + 2])).T
+            for idx in (IDX_POS, IDX_OMEGA, IDX_VEL):
+                rows = slice(NX * k + idx, NX * k + idx + 3)
+                err[rows] = Rt @ err[rows]
+                B[rows] = Rt @ B[rows]
+        BtL = B.T * self.L_diag  # B' diag(L)
         self.q = 2.0 * BtL @ err
-        self.H = 2.0 * BtL @ self.B_qp
+        self.H = 2.0 * BtL @ B
         self.H[np.diag_indices_from(self.H)] += 2.0 * self.K_diag
 
         d0 = np.zeros(NU * self.N)
