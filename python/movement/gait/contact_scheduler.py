@@ -92,7 +92,7 @@ GAITS: Dict[str, GaitParams] = {
     "run": GaitParams("run", RUN_DUTY, sequential_offsets(RUN_DUTY), trust_s=0.03, max_late_s=0.08),
 }
 
-# recenter: walk timing, one cycle. left = FL, BR, FR, BL (same as walk); right = mirror image (FR, BL, FL, BR)
+# recenter: walk timing, one cycle. left = FL, BL, BR, FR; right = FR, BR, BL, FL (default first leg; see first_leg)
 GAITS["recenter_l"] = replace(GAITS["walk"], name="recenter_l", offsets=(0.75, 0.0, 0.25, 0.5), once=True)
 GAITS["recenter_r"] = replace(GAITS["walk"], name="recenter_r", offsets=(0.0, 0.75, 0.5, 0.25), once=True)
 
@@ -122,9 +122,13 @@ class ContactScheduler:
         self.duty_cmd = 0.75
         self._next_gait: Optional[str] = None         # in-motion switch, applied at phase wrap
         self._lifted = np.zeros(4, dtype=bool)        # legs that have lifted since the gait started
+        self._held = np.zeros(4, dtype=bool)          # legs that stay planted for the whole gait
 
     # ------------------------------------------------------------------ commands
-    def set_gait(self, name: str, delay_s: float = 0.0) -> None:
+    def set_gait(self, name: str, delay_s: float = 0.0, first_leg: Optional[int] = None,
+                 legs: Optional[np.ndarray] = None) -> None:
+        """first_leg: leg that lifts first (same cyclic order). legs: (4,) bool, which legs may lift
+        (None = all). Both apply only when starting from stand; use legs with one-shot gaits."""
         if name not in self.gaits:                    # reject unknown gait names
             raise KeyError(f"unknown gait '{name}', have {list(self.gaits)}")
         
@@ -132,7 +136,7 @@ class ContactScheduler:
             self._stopping = False
             self._pending = None
         elif self.gait.name == "stand":               # standing -> anything: start right away
-            self._start(name, delay_s)
+            self._start(name, delay_s, first_leg, legs)
         else:                                         # walking -> a different gait: must pass through stand
             self._stopping = True                     # begin the controlled stop
             self._pending = None if name == "stand" else name   # remember the follow-up gait unless the target is just stand
@@ -228,7 +232,7 @@ class ContactScheduler:
         self.stance = new
 
         self._lifted |= self.liftoff
-        if self.gait.once and self._lifted.all():     # last leg is in the air: let it land, lift nothing else
+        if self.gait.once and (self._lifted | self._held).all():   # last moving leg is in the air: let it land, lift nothing else
             self._stopping = True
 
         if self._stopping and self.stance.all():      # stop finished: all four feet down
@@ -236,6 +240,7 @@ class ContactScheduler:
             self._stopping, self._pending = False, None
             self.gait, self.phase = self.gaits["stand"], 0.0
             self._skip[:] = False
+            self._held[:] = False
             self._t_late[:] = 0.0
             self._period = STAND_PERIOD_S             # keep _period_cmd: a queued gait needs it
             if queued is not None:                    # X -> Y: start the queued gait
@@ -283,7 +288,7 @@ class ContactScheduler:
                 nominal = ((ph + np.asarray(g.offsets)) % 1.0) < g.duty
                 if gait.once and tau_eff >= t_wrap - 1e-9:# one-shot gait: nothing lifts after the first cycle
                     nominal = np.ones(4, dtype=bool)
-                stance = nominal | skip
+                stance = nominal | skip | self._held
                 skip = skip & ~nominal
             if self.late.any():
                 grace_left = np.maximum(self.gait.max_late_s - self._t_late, 0.0)
@@ -294,7 +299,7 @@ class ContactScheduler:
     # ------------------------------------------------------------------ internals
     def _stance_mask(self, phase: float) -> np.ndarray:
         """Nominal stance mask for `phase`, honoring skip and stopping."""
-        desired = self._desired(phase) | self._skip
+        desired = self._desired(phase) | self._skip | self._held
         if self._stopping:                            # finish swings in progress, never start a new one
             return ~((~self.stance) & (~desired))
         return desired
@@ -327,8 +332,11 @@ class ContactScheduler:
     def _desired(self, phase: float) -> np.ndarray:
         return ((phase + np.asarray(self.gait.offsets)) % 1.0) < self.gait.duty   # nominal stance mask: local phase below duty = stance
 
-    def _start(self, name: str, delay_s: float = 0.0) -> None:
+    def _start(self, name: str, delay_s: float = 0.0, first_leg: Optional[int] = None,
+               legs: Optional[np.ndarray] = None) -> None:
         g = self.gaits[name]
+        if first_leg is not None or legs is not None:
+            g = self._reordered(g, first_leg, legs)
         if min_feet_down(g) < 1:
             raise ValueError(f"gait '{name}' has instants with no foot down; flight phases are not supported")
         if self._period_cmd is None:
@@ -344,8 +352,21 @@ class ContactScheduler:
         self._next_gait = None
         self._t_late[:] = 0.0
         self._lifted[:] = False
+        self._held = np.zeros(4, dtype=bool) if legs is None else ~np.asarray(legs, dtype=bool)
 
         self.gait = self._blended(g)
+
+    def _reordered(self, g: GaitParams, first_leg: Optional[int], legs: Optional[np.ndarray]) -> GaitParams:
+        """Same footfall order as g, starting at first_leg, with the moving legs in back-to-back swing
+        slots (no gaps for planted legs). Planted legs get the unused slots at the end."""
+        lift = [(g.duty - o) % 1.0 for o in g.offsets]          # phase at which each leg lifts in g
+        start = 0.0 if first_leg is None else lift[first_leg]
+        moves = np.ones(4, dtype=bool) if legs is None else np.asarray(legs, dtype=bool)
+        order = sorted(range(4), key=lambda i: (not moves[i], round(lift[i] - start, 6) % 1.0))
+        offsets = [0.0] * 4
+        for slot, i in enumerate(order):
+            offsets[i] = round(g.duty - slot * (1.0 - g.duty), 6) % 1.0
+        return replace(g, offsets=tuple(offsets))
 
     def _blended(self, target: GaitParams) -> GaitParams:
         if target.duty >= 0.75:

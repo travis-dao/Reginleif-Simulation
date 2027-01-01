@@ -156,26 +156,26 @@ def sim():
                             t_ready = data.time
 
                         # TURN IN PLACE TESTING
-                        if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
-                            test_step, t_step = 1, data.time
-                        elif test_step == 1:
-                            core.set_velocity((0.0, 0.0), yaw_rate=TURN_STICK)
-                            if data.time - t_step > TURN_TIME_S:
-                                core.set_velocity((0.0, 0.0), yaw_rate=0.0)
-                                test_step, t_step = 2, data.time
+                        # if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
+                        #     test_step, t_step = 1, data.time
+                        # elif test_step == 1:
+                        #     core.set_velocity((0.0, 0.0), yaw_rate=TURN_STICK)
+                        #     if data.time - t_step > TURN_TIME_S:
+                        #         core.set_velocity((0.0, 0.0), yaw_rate=0.0)
+                        #         test_step, t_step = 2, data.time
                         # elif test_step == 2 and data.time - t_step > 4.0:
                         #     break
 
                         # RECENTER TESTING: look, pause, recenter
-                        # if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
-                        #     if abs(core.look_angle) < abs(LOOK_ANGLE):
-                        #         core.set_velocity((0.0, 0.0), yaw_rate=np.sign(LOOK_ANGLE) * LOOK_RATE)
-                        #     else:
-                        #         core.set_velocity((0.0, 0.0), yaw_rate=0.0)
-                        #         test_step, t_step = 1, data.time
-                        # elif test_step == 1 and data.time - t_step > 1.0:
-                        #     core.request_recenter()
-                        #     test_step, t_step = 2, data.time
+                        if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
+                            if abs(core.look_angle) < abs(LOOK_ANGLE):
+                                core.set_velocity((0.0, 0.0), yaw_rate=np.sign(LOOK_ANGLE) * LOOK_RATE)
+                            else:
+                                core.set_velocity((0.0, 0.0), yaw_rate=0.0)
+                                test_step, t_step = 1, data.time
+                        elif test_step == 1 and data.time - t_step > 1.0:
+                            core.request_recenter()
+                            test_step, t_step = 2, data.time
                         # elif test_step == 2 and data.time - t_step > 3.0:
                         #     break
 
@@ -232,7 +232,7 @@ def sim():
 
                 sleep = dt - (time.time() - step_start)
                 if sleep > 0:
-                    time.sleep(sleep if core.mode.name != "WALK" else sleep * 1)
+                    time.sleep(sleep if core.mode.name != "RECENTER" else sleep * 1)
     finally:
         with open(PYTHON_DIR / "sim" / "log" / "est_replay.pkl", "wb") as f:
             pickle.dump(replay_log, f)

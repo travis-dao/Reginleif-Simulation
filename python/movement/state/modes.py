@@ -133,12 +133,31 @@ class JumpMode(ModeState):
 
 class RecenterMode(ModeState):
     mode = Mode.RECENTER
+    TIE_TOL_M = 0.010      # foot errors this close to the largest count as a tie; tune
+    SKIP_TOL_M = 0.040     # feet closer to neutral than this stay planted (same as TurnMode.PLACE_TOL_M)
+
+    def _foot_err(self, core, tick):
+        """(4,) distance of each foot from neutral for the current heading [m]."""
+        c, s = np.cos(tick.motion.yaw), np.sin(tick.motion.yaw)
+        R = np.array([[c, -s], [s, c]])
+        nom = np.array([core.lc.nominal_foot_body_m(i)[:2] for i in range(4)])
+        return np.linalg.norm(tick.foot_w[:, :2] - (core.com.ref_xy + nom @ R.T), axis=1)
+
+    def _first_leg(self, err, default):
+        """Leg with the largest error; ties go to default."""
+        worst = np.flatnonzero(err >= err.max() - self.TIE_TOL_M)
+        return default if default in worst else int(worst[0])
 
     def enter(self, core, tick):
         name = "recenter_l" if core.look_angle > 0 else "recenter_r"    # +yaw = left
         core.feet.clear_planned()
         core.scheduler.set_period(WALK_SWING_S / (1.0 - WALK_DUTY))     # walk period (1.2 s)
-        core.scheduler.set_gait(name, delay_s=core.start_delay_s)       # delay lets the MPC see the first liftoff
+        err = self._foot_err(core, tick)
+        legs = err >= self.SKIP_TOL_M
+        first = self._first_leg(err, default=0 if name == "recenter_l" else 1)
+        print(f"recenter foot err [mm]: {np.round(err * 1000)}, lifting: {legs}")    # remove after tuning
+        core.scheduler.set_gait(name, delay_s=core.start_delay_s,       # delay lets the MPC see the first liftoff
+                                first_leg=first, legs=legs)
 
     def update(self, core, tick):
         sch = core.scheduler
