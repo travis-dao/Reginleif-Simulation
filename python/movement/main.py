@@ -26,14 +26,16 @@ START_HEIGHT = -Offset.neutral_foot_pos_lf[0].z * 1e-3 + 1      # includes ankle
 
 WALK_DELAY_S = 1.0
 WALK_TIME_S = 10.0
-
 START_DELAY_S = 0.125
+VEL_LIMIT = 0.5
 
 # turn test: hold the yaw stick, then release
 TURN_STICK = TURN_RATE_RADPS   # rad/s, + = left, - = right
 TURN_TIME_S = 4.0
-VEL_LIMIT = 0.5
 
+# recenter test
+LOOK_ANGLE = np.deg2rad(-10.0)    # + = left, - = right
+LOOK_RATE = np.deg2rad(20.0)
 
 def build():
     util.build_sim_xml(src=config.SRC, dst=config.DST, start_height=START_HEIGHT)
@@ -154,14 +156,27 @@ def sim():
                             t_ready = data.time
 
                         # TURN IN PLACE TESTING
+                        # if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
+                        #     test_step, t_step = 1, data.time
+                        # elif test_step == 1:
+                        #     core.set_velocity((0.0, 0.0), yaw_rate=TURN_STICK)
+                        #     if data.time - t_step > TURN_TIME_S:
+                        #         core.set_velocity((0.0, 0.0), yaw_rate=0.0)
+                        #         test_step, t_step = 2, data.time
+                        # elif test_step == 2 and data.time - t_step > 4.0:
+                        #     break
+
+                        # RECENTER TESTING: look, pause, recenter
                         if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
-                            test_step, t_step = 1, data.time
-                        elif test_step == 1:
-                            core.set_velocity((0.0, 0.0), yaw_rate=TURN_STICK)
-                            if data.time - t_step > TURN_TIME_S:
+                            if abs(core.look_angle) < abs(LOOK_ANGLE):
+                                core.set_velocity((0.0, 0.0), yaw_rate=np.sign(LOOK_ANGLE) * LOOK_RATE)
+                            else:
                                 core.set_velocity((0.0, 0.0), yaw_rate=0.0)
-                                test_step, t_step = 2, data.time
-                        elif test_step == 2 and data.time - t_step > 4.0:
+                                test_step, t_step = 1, data.time
+                        elif test_step == 1 and data.time - t_step > 1.0:
+                            core.request_recenter()
+                            test_step, t_step = 2, data.time
+                        elif test_step == 2 and data.time - t_step > 3.0:
                             break
 
                         # WALK TESTING
