@@ -156,28 +156,28 @@ def sim():
                             t_ready = data.time
 
                         # TURN IN PLACE TESTING
-                        # if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
-                        #     test_step, t_step = 1, data.time
-                        # elif test_step == 1:
-                        #     core.set_velocity((0.0, 0.0), yaw_rate=TURN_STICK)
-                        #     if data.time - t_step > TURN_TIME_S:
-                        #         core.set_velocity((0.0, 0.0), yaw_rate=0.0)
-                        #         test_step, t_step = 2, data.time
+                        if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
+                            test_step, t_step = 1, data.time
+                        elif test_step == 1:
+                            core.set_velocity((0.0, 0.0), yaw_rate=TURN_STICK)
+                            if data.time - t_step > TURN_TIME_S:
+                                core.set_velocity((0.0, 0.0), yaw_rate=0.0)
+                                test_step, t_step = 2, data.time
                         # elif test_step == 2 and data.time - t_step > 4.0:
                         #     break
 
                         # RECENTER TESTING: look, pause, recenter
-                        if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
-                            if abs(core.look_angle) < abs(LOOK_ANGLE):
-                                core.set_velocity((0.0, 0.0), yaw_rate=np.sign(LOOK_ANGLE) * LOOK_RATE)
-                            else:
-                                core.set_velocity((0.0, 0.0), yaw_rate=0.0)
-                                test_step, t_step = 1, data.time
-                        elif test_step == 1 and data.time - t_step > 1.0:
-                            core.request_recenter()
-                            test_step, t_step = 2, data.time
-                        elif test_step == 2 and data.time - t_step > 3.0:
-                            break
+                        # if test_step == 0 and data.time - t_ready > WALK_DELAY_S:
+                        #     if abs(core.look_angle) < abs(LOOK_ANGLE):
+                        #         core.set_velocity((0.0, 0.0), yaw_rate=np.sign(LOOK_ANGLE) * LOOK_RATE)
+                        #     else:
+                        #         core.set_velocity((0.0, 0.0), yaw_rate=0.0)
+                        #         test_step, t_step = 1, data.time
+                        # elif test_step == 1 and data.time - t_step > 1.0:
+                        #     core.request_recenter()
+                        #     test_step, t_step = 2, data.time
+                        # elif test_step == 2 and data.time - t_step > 3.0:
+                        #     break
 
                         # WALK TESTING
                         # if t_walk is None and data.time - t_ready > WALK_DELAY_S:
@@ -226,6 +226,7 @@ def sim():
                 dist.draw(viewer)
                 util.draw_arrow(viewer, model, data, core.mpc_runner._f_world, core.mpc.cfg.mass)
                 util.draw_support(viewer, model, data, np.array(core.gait.scheduler.stance))
+                util.draw_neutral(viewer, model, data)
 
                 viewer.sync()
 

@@ -93,8 +93,8 @@ GAITS: Dict[str, GaitParams] = {
 }
 
 # recenter: walk timing, one cycle. left = FL, BR, FR, BL (same as walk); right = mirror image (FR, BL, FL, BR)
-GAITS["recenter_l"] = replace(GAITS["walk"], name="recenter_l", once=True)
-GAITS["recenter_r"] = replace(GAITS["walk"], name="recenter_r", offsets=(0.25, 0.75, 0.0, 0.5), once=True)
+GAITS["recenter_l"] = replace(GAITS["walk"], name="recenter_l", offsets=(0.75, 0.0, 0.25, 0.5), once=True)
+GAITS["recenter_r"] = replace(GAITS["walk"], name="recenter_r", offsets=(0.0, 0.75, 0.5, 0.25), once=True)
 
 # turn in place: walk timing, repeats until stopped. left = FL, BL, BR, FR; right = FR, BR, BL, FL
 GAITS["turn_l"] = replace(GAITS["walk"], name="turn_l", duty=TURN_DUTY, offsets=(0.75, 0.0, 0.25, 0.5))
